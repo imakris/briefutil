@@ -23,6 +23,19 @@ execute_process(
     COMMAND_ERROR_IS_FATAL ANY
 )
 
+# windeployqt can resolve ICU from System32. Keep independently built ICU
+# libraries even when they use the same names as the Windows DLLs.
+foreach(dll IN ITEMS icu.dll icuuc.dll icuin.dll)
+    set(system_dll "$ENV{SystemRoot}/System32/${dll}")
+    if(EXISTS "${stage}/${dll}" AND EXISTS "${system_dll}")
+        file(SHA256 "${stage}/${dll}" staged_hash)
+        file(SHA256 "${system_dll}" system_hash)
+        if(staged_hash STREQUAL system_hash)
+            file(REMOVE "${stage}/${dll}")
+        endif()
+    endif()
+endforeach()
+
 # The application fixes its Controls style to Basic. Filter optional styles
 # when installing from our private stage, leaving existing user files alone.
 set(exclusions)

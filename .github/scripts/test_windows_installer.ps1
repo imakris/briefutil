@@ -67,6 +67,12 @@ if ($diff) {
 if ($hashes -match '\.(pdb|obj|lib|exp|debug|map|zip|7z)$') {
     throw 'Unexpected development material or nested archive in the installation.'
 }
+foreach ($dll in 'icu.dll', 'icuuc.dll', 'icuin.dll') {
+    $systemDll = Join-Path ([Environment]::SystemDirectory) $dll
+    if ((Test-Path -LiteralPath $systemDll) -and $hashes -like "$((Get-FileHash -LiteralPath $systemDll).Hash) *") {
+        throw "The installer bundled the Windows copy of $dll."
+    }
+}
 # Qt modules can require identical resources at distinct paths.
 $duplicates = $hashes | Group-Object { $_.Substring(0, 64) } | Where-Object Count -gt 1
 foreach ($duplicate in $duplicates) {
