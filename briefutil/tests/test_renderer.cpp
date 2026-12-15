@@ -223,10 +223,10 @@ int main(int argc, char* argv[])
         return 1;
     }
     char header[6] = {};
-    std::fread(header, 1, 5, f);
+    const auto bytes_read = std::fread(header, 1, 5, f);
     std::fclose(f);
 
-    if (std::strncmp(header, "%PDF-", 5) != 0) {
+    if (bytes_read != 5 || std::strncmp(header, "%PDF-", 5) != 0) {
         std::fprintf(stderr, "FAIL: output does not start with %%PDF-\n");
         return 1;
     }

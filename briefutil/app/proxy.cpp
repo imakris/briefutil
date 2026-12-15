@@ -31,6 +31,8 @@
 #include <windows.h>
 #include <shellapi.h>
 #include <dwmapi.h>
+// The GDI coordinate mode in wingdi.h collides with Path_class::ABSOLUTE.
+#undef ABSOLUTE
 #endif
 
 #include <algorithm>

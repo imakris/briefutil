@@ -41,7 +41,7 @@ static inline std::filesystem::path qstring_to_path(const QString& path)
     return std::filesystem::path(path.toStdWString());
 #else
     const QByteArray utf8 = path.toUtf8();
-    return std::filesystem::u8path(std::string_view(utf8.constData(), (size_t)utf8.size()));
+    return std::filesystem::path(std::string_view(utf8.constData(), static_cast<std::size_t>(utf8.size())));
 #endif
 }
 
