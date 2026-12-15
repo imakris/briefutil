@@ -105,6 +105,11 @@ jobs:
       - name: Package unsigned offline installer
         run: cmake "-DBINARYCREATOR=$env:BINARYCREATOR" -P build/package_windows.cmake
 
+      - name: Check installer Welcome page and sidebar
+        shell: powershell
+        timeout-minutes: 1
+        run: ./.github/scripts/test_windows_wizard.ps1
+
       - name: Test silent installation, desktop app, CLI and removal
         run: ./.github/scripts/test_windows_installer.ps1
 
