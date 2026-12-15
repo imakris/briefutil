@@ -96,6 +96,11 @@ at the right edge. Rows move to additional pages when necessary; a row taller
 than a full page is rejected rather than clipped. Neither a signer's personal
 name nor a letter closing is added.
 
+Invoice generation fails before publication if the supplied PNG logo cannot
+be decoded or the bundled fonts lack a character needed for the document.
+Use a non-interlaced PNG for the logo. Windows and Unix line endings give the
+same line breaks in the PDF. The receipt still binds the original bytes.
+
 The template file and order input are limited to 1 MiB each. Both are read as
 JSON; buyer and order text is rendered as text rather than Markdown, so a
 customer name cannot introduce images or formatting instructions.

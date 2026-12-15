@@ -1,4 +1,5 @@
 #include "briefutil/invoice_service.h"
+#include "test_helpers.h"
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -74,8 +75,15 @@ int main(int argc, char* argv[])
     require(read_file(QString::fromStdString(request.output_path)) == pdf, "existing PDF is preserved");
     require(read_file(QString::fromStdString(request.receipt_path)) == receipt_bytes, "existing receipt is preserved");
 
-    request.output_path  = directory.filePath("rejected.pdf").toStdString();
+    // The target fits the filesystem's 255-character component limit, but
+    // its lock file does not. This does not indicate a concurrent writer.
+    request.output_path  = directory.filePath(QString(248, 'a') + ".pdf").toStdString();
     request.receipt_path = directory.filePath("rejected.json").toStdString();
+    const auto unavailable = briefutil::generate_invoice_pdf(request);
+    require(!unavailable.ok && unavailable.message.find("lock file") != std::string::npos,
+        "invoice lock creation failure is distinct from contention");
+
+    request.output_path = directory.filePath("rejected.pdf").toStdString();
     auto input = QJsonDocument::fromJson(input_bytes).object();
     input.insert("total_amount_minor", 1999);
     write_file(input_path, QJsonDocument(input).toJson());
@@ -121,11 +129,10 @@ int main(int argc, char* argv[])
     require(cli.waitForFinished(30000) && cli.exitCode() == 2, "invoice CLI refuses letter-only overwrite flag");
 
     int order_index = 0;
-    auto render_order = [&](const QJsonObject& value, bool expected) {
+    auto render_order_bytes = [&](const QByteArray& bytes, bool expected) {
         const QString stem = "manual-order-" + QString::number(++order_index);
         request.output_path = directory.filePath(stem + ".pdf").toStdString();
         request.receipt_path = directory.filePath(stem + ".json").toStdString();
-        const QByteArray bytes = QJsonDocument(value).toJson();
         write_file(input_path, bytes);
         const auto result = briefutil::generate_invoice_pdf(request);
         require(result.ok == expected, "manual order terms, payment status and exact sums must be valid");
@@ -142,7 +149,61 @@ int main(int argc, char* argv[])
             require(!QFile::exists(QString::fromStdString(request.receipt_path)), "invalid manual order creates no receipt");
         }
     };
-    auto service_order = QJsonDocument::fromJson(input_bytes).object();
+    auto render_order = [&](const QJsonObject& value, bool expected) {
+        render_order_bytes(QJsonDocument(value).toJson(), expected);
+    };
+    const auto order = QJsonDocument::fromJson(input_bytes).object();
+
+    // Generate the numeric tokens directly. A JSON round trip would erase the
+    // fractional part before the service sees the invoice.
+    auto raw_order = order;
+    raw_order.insert("unit_amount_minor", "PRICE");
+    raw_order.insert("metadata", QJsonObject{
+        { "notes", "Escaped \"price\": 1999.99999999999999" },
+        { "ratio", 0.125 },
+    });
+    const auto price_bytes = QJsonDocument(raw_order).toJson();
+    render_order_bytes(QByteArray(price_bytes).replace("\"PRICE\"", "1999.99999999999999"), false);
+    render_order_bytes(QByteArray(price_bytes).replace("\"PRICE\"", "199999999999999999e-14"), false);
+    render_order_bytes(QByteArray(price_bytes).replace("\"PRICE\"", ".199999999999999999e4"), false);
+    render_order_bytes(QByteArray(price_bytes).replace("\"PRICE\"", "2.e3"), false);
+    render_order_bytes(QByteArray(price_bytes).replace("\"PRICE\"", "2.000e3"), true);
+    render_order_bytes(QByteArray(input_bytes).replace("Example Studio GmbH", "First\\ud800House"), false);
+
+    auto large_order = order;
+    large_order.insert("unit_amount_minor",  9007199254740991LL);
+    large_order.insert("total_amount_minor", 9007199254740991LL);
+    render_order(large_order, true);
+
+    auto windows_order = order;
+    windows_order.insert("billing_address", "Musterstrasse\t10\r\n10115 Berlin");
+    render_order(windows_order, true);
+    require(read_file(QString::fromStdString(request.output_path)) == pdf,
+        "Windows line endings and tabs render as a line break and word separator");
+    windows_order.insert("company_name", QStringLiteral("\u4e2d\u6587"));
+    render_order(windows_order, false);
+
+    auto branding = QJsonDocument::fromJson(template_bytes).object();
+    branding.insert("rule_color", "#777777\n");
+    write_file(template_path, QJsonDocument(branding).toJson());
+    render_order(order, false);
+    branding.remove("rule_color");
+    branding.insert("logo_image", 123);
+    write_file(template_path, QJsonDocument(branding).toJson());
+    render_order(order, false);
+    branding.insert("logo_image", "logo.png");
+    write_file(template_path, QJsonDocument(branding).toJson());
+    // Enough bytes to measure a 1 by 1 PNG, but no image to embed.
+    write_file(directory.filePath("logo.png"),
+        QByteArray::fromHex("89504e470d0a1a0a0000000d494844520000000100000001"));
+    render_order(order, false);
+    require(write_test_png(directory.filePath("logo.png")), "write valid invoice logo");
+    render_order(order, true);
+    write_file(template_path, QJsonDocument(branding).toJson().replace("logo.png", "logo.png\\u0000.png"));
+    render_order(order, false);
+    write_file(template_path, template_bytes);
+
+    auto service_order = order;
     service_order.insert("product_name", "Logonomic Companion relay");
     service_order.insert("sku", "varinomics.companion_relay");
     service_order.insert("access_term_months", 12);
@@ -168,7 +229,7 @@ int main(int argc, char* argv[])
     service_order.insert("access_term_months", QJsonValue::Null);
     render_order(service_order, false);
 
-    auto discounted_order = QJsonDocument::fromJson(input_bytes).object();
+    auto discounted_order = order;
     discounted_order.insert("list_amount_minor", 2000);
     discounted_order.insert("discount_amount_minor", 500);
     discounted_order.insert("unit_amount_minor", 1500);
@@ -220,6 +281,7 @@ int main(int argc, char* argv[])
             require(!QFile::exists(QString::fromStdString(request.output_path)), "rejected document creates no PDF");
             require(!QFile::exists(QString::fromStdString(request.receipt_path)), "rejected document creates no receipt");
         }
+        return result.message;
     };
     const auto document = QJsonDocument::fromJson(read_file(example_dir + "/document.json")).object();
     const auto credit = QJsonDocument::fromJson(read_file(example_dir + "/credit-note.json")).object();
@@ -227,6 +289,9 @@ int main(int argc, char* argv[])
     render_document(document, true);
     render_document(credit, true);
     render_document(mixed, true);
+    auto bad_currency = document;
+    bad_currency.insert("currency", "EUR\n");
+    render_document(bad_currency, false);
 
     auto discounted_document = document;
     auto discounted_lines = discounted_document.value("lines").toArray();
@@ -263,6 +328,11 @@ int main(int argc, char* argv[])
     positive_no_payment.insert("payment", zero_payment);
     render_document(positive_no_payment, false);
 
+    auto invalid_identity = document;
+    invalid_identity.insert("document_id", "");
+    request.invoice_number = document.value("number").toString().toStdString();
+    require(render_document(invalid_identity, false).find("Invalid invoice document") != std::string::npos,
+        "a matching number and invalid document are reported as a document error");
     request.invoice_number = "OVERRIDE";
     render_document(document, false);
     request.invoice_number.clear();
@@ -322,11 +392,17 @@ int main(int argc, char* argv[])
     });
     render_document(changed, true);
     write_file(input_path, QJsonDocument(document).toJson());
-    cli.start(QString::fromUtf8(BRIEFUTIL_CLI_PATH), QStringList{
+    const QStringList reserved_args{
         "--invoice-json", input_path, "--invoice-template", template_path,
         "--output", directory.filePath("reserved-cli.pdf"),
         "--receipt", directory.filePath("reserved-cli.receipt.json"),
-    });
+    };
+    for (const QString& flag : { QStringLiteral("--invoice-number"), QStringLiteral("--invoice-date") }) {
+        cli.start(QString::fromUtf8(BRIEFUTIL_CLI_PATH), reserved_args + QStringList{ flag, "" });
+        require(cli.waitForFinished(30000) && cli.exitCode() == 2,
+            "an explicit empty override cannot match a reserved number or date");
+    }
+    cli.start(QString::fromUtf8(BRIEFUTIL_CLI_PATH), reserved_args);
     require(cli.waitForFinished(30000) && cli.exitCode() == 0,
         "version 2 CLI uses server-reserved number and date without overrides");
     std::puts("Invoice input validation, publication, exact digests and CLI checks passed.");

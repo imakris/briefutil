@@ -5,6 +5,9 @@
 
 #include <mark2haru/pdf_writer.h>
 #include <mark2haru/png_image.h>
+#include <mark2haru/utf8_decode.h>
+
+#include <variant>
 
 
 // ============================================================================
@@ -16,9 +19,30 @@ static float pt_y(float y_mm) { return mm_to_pt(y_mm); }
 
 struct Render_context
 {
-    const Pdf_measurement&     measurement;
-    const Localization&        loc;
+    const Pdf_measurement& measurement;
+    const Localization&    loc;
+    Render_policy          policy;
 };
+
+static bool can_draw_text(
+    const Render_context& ctx,
+    mark2haru::Pdf_font   font,
+    const std::string&    text)
+{
+    if (ctx.policy == Render_policy::ALLOW_SUBSTITUTIONS) {
+        return true;
+    }
+
+    // The writer substitutes '?' when a glyph is missing. Check the actual
+    // face and the final text after wrapping, just before sending it to the writer.
+    const auto& face = ctx.measurement.context()->font_face(font);
+    for (const auto codepoint : mark2haru::utf8::decode(text)) {
+        if (face.glyph_for_codepoint(codepoint) == 0) {
+            return false;
+        }
+    }
+    return true;
+}
 
 static bool render(
     mark2haru::Pdf_writer&  writer,
@@ -47,6 +71,9 @@ static bool render(
     const mark2haru::color_t color    = { tb.color.r, tb.color.g, tb.color.b };
 
     for (size_t i = 0; i < lines.size(); ++i) {
+        if (!can_draw_text(ctx, font, lines[i])) {
+            return false;
+        }
         writer.draw_text(
             pt_x(tb.x_mm),
             y_top_pt + static_cast<float>(i) * lead,
@@ -61,9 +88,12 @@ static bool render(
 static bool render(
     mark2haru::Pdf_writer&  writer,
     const Text_span&        ts,
-    const Render_context&)
+    const Render_context&   ctx)
 {
     auto font = mark2haru_font_for(ts.font);
+    if (!can_draw_text(ctx, font, ts.text)) {
+        return false;
+    }
     writer.draw_text(
         pt_x(ts.x_mm),
         pt_y(ts.y_mm),
@@ -112,6 +142,9 @@ static bool render(
 
     mark2haru::Png_image image;
     if (!image.load_from_file(image_path)) {
+        if (ctx.policy == Render_policy::REQUIRE_EXACT_CONTENT) {
+            return false;
+        }
         const std::string placeholder =
             format_image_not_found(ctx.loc.image_not_found_format, ib.path);
         writer.draw_text(
@@ -133,11 +166,12 @@ static bool render(
     return writer.draw_png(pt_x(ib.x_mm), pt_y(ib.y_mm), target_w, target_h, image);
 }
 
-static Render_result render_pdf_mark2haru_impl(
+Render_result render_pdf(
     const Document&            doc,
     const std::string&         output_path,
     const Pdf_measurement&     measurement,
-    const Localization&        loc)
+    const Localization&        loc,
+    Render_policy              policy)
 {
     if (!measurement.ready()) {
         return { false, "", loc.error_pdf_create_failed, measurement.error() };
@@ -151,7 +185,7 @@ static Render_result render_pdf_mark2haru_impl(
         return { false, "", loc.error_pdf_create_failed, writer.font_error() };
     }
 
-    const Render_context ctx{ measurement, loc };
+    const Render_context ctx{ measurement, loc, policy };
 
     bool first_page = true;
     for (const auto& page_def : doc.pages) {
@@ -165,6 +199,12 @@ static Render_result render_pdf_mark2haru_impl(
                 return render(writer, e, ctx);
             }, elem);
             if (!ok) {
+                if (policy == Render_policy::REQUIRE_EXACT_CONTENT) {
+                    const auto message = std::holds_alternative<Image_block>(elem)
+                        ? "Cannot read the PNG image."
+                        : "The PDF font cannot display all characters in the document.";
+                    return { false, "", message, "" };
+                }
                 return { false, "", loc.error_pdf_create_failed, "mark2haru rendering failed." };
             }
         }
@@ -177,13 +217,4 @@ static Render_result render_pdf_mark2haru_impl(
     }
 
     return { true, output_path, "", "" };
-}
-
-Render_result render_pdf(
-    const Document&            doc,
-    const std::string&         output_path,
-    const Pdf_measurement&     measurement,
-    const Localization&        loc)
-{
-    return render_pdf_mark2haru_impl(doc, output_path, measurement, loc);
 }

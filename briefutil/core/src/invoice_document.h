@@ -44,6 +44,7 @@ struct Invoice_document
 };
 
 QString invoice_money(qint64 amount, const QString& currency, int minor_digits);
+bool valid_invoice_text(const QString& value);
 
 bool read_invoice_document(
     const QJsonObject&      input,

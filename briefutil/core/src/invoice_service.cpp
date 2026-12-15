@@ -8,6 +8,7 @@
 #include "rich_text_layout.h"
 #include "invoice_document.h"
 
+#include <QByteArray>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
@@ -22,6 +23,7 @@
 #include <mark2haru/table_layout.h>
 
 #include <algorithm>
+#include <cmath>
 #include <map>
 #include <memory>
 #include <string>
@@ -47,28 +49,84 @@ Generation_result failure(const std::string& message)
     return result;
 }
 
+// Qt validates the JSON syntax but may round a decimal such as
+// 1999.99999999999999 to an integer. In the copy used for field validation,
+// keep every non-integral number recognizably fractional. This lets the
+// schema decide which fields require integers and leaves metadata admissible.
+QJsonObject invoice_fields(const QByteArray& bytes, const QJsonObject& object)
+{
+    // Skip entire strings so quoted numbers and escaped quotes are inert.
+    // Capture integer digits, fraction and exponent. Qt may accept .5 or 2.
+    // as numbers, so catch any decimal point outside the JSON number grammar.
+    static const QRegularExpression tokens(
+        R"json("(?:[^"\\]++|\\.)*+"|-?([0-9]+)(?:\.([0-9]+))?(?:[eE]([+-]?[0-9]+))?|(\.))json");
+    static const QRegularExpression nonzero("[1-9]");
+    const QString source = QString::fromUtf8(bytes);
+    QString checked      = source;
+    auto matches = tokens.globalMatch(source);
+    while (matches.hasNext()) {
+        const auto token = matches.next();
+        if (token.capturedLength(4)) {
+            return {};
+        }
+        const auto places = token.capturedLength(2) - token.capturedView(3).toInt();
+        if (places <= 0) {
+            continue;
+        }
+        const QString digits = token.captured(1) + token.captured(2);
+        if (digits.right(places).contains(nonzero)) {
+            // Equal-length replacements preserve offsets for subsequent tokens.
+            const auto length = token.capturedLength();
+            checked.replace(token.capturedStart(), length, QStringLiteral("0.5").leftJustified(length));
+        }
+    }
+    if (!matches.isValid()) {
+        return {};
+    }
+    if (checked == source) {
+        return object;
+    }
+
+    auto fields = QJsonDocument::fromJson(checked.toUtf8()).object();
+    // Both the receipt and the reserved-document comparison use the original
+    // seller snapshot, including fields outside the renderer's schema.
+    if (object.contains("seller")) {
+        fields.insert("seller", object.value("seller"));
+    }
+    return fields;
+}
+
 bool read_json(
     const std::string& path, QByteArray& bytes, QJsonObject& object, std::string& error)
 {
     QFile file(QString::fromStdString(path));
-    if (!file.open(QIODevice::ReadOnly) || file.size() > k_max_json_bytes) {
+    if (!file.open(QIODevice::ReadOnly)) {
         error = "Cannot read JSON input, or it exceeds 1 MiB.";
         return false;
     }
-    bytes = file.readAll();
+    bytes = file.read(k_max_json_bytes + 1);
+    if (file.error() != QFileDevice::NoError || bytes.size() > k_max_json_bytes) {
+        error = "Cannot read JSON input, or it exceeds 1 MiB.";
+        return false;
+    }
     QJsonParseError parse_error;
     const auto document = QJsonDocument::fromJson(bytes, &parse_error);
     if (parse_error.error != QJsonParseError::NoError || !document.isObject()) {
         error = "Expected a JSON object.";
         return false;
     }
-    object = document.object();
+    object = invoice_fields(bytes, document.object());
     return true;
 }
 
 QString text(const QJsonObject& object, const char* name)
 {
     return object.value(name).toString();
+}
+
+std::string display_text(const QString& text)
+{
+    return normalize_line_endings(text.toStdString());
 }
 
 QString digest(const QByteArray& bytes)
@@ -82,7 +140,7 @@ bool color(const QJsonObject& object, const char* key, color_t& result)
         return true;
     }
     const QString value = text(object, key);
-    static const QRegularExpression pattern("^#[0-9A-Fa-f]{6}$");
+    static const QRegularExpression pattern(QRegularExpression::anchoredPattern("#[0-9A-Fa-f]{6}"));
     if (!pattern.match(value).hasMatch()) {
         return false;
     }
@@ -130,17 +188,29 @@ public:
     void paragraph(const QString& value, float size = 10.0f)
     {
         for (const auto& line_text : m_measurement.wrap_text(
-            value.toStdString(), Font_id::SANS, size, k_content_width_mm))
+            display_text(value), Font_id::SANS, size, k_content_width_mm))
         {
             line(line_text, Font_id::SANS, size);
         }
         m_y += 3.0f;
     }
 
-    void block(float x, float y, float width, const QString& value, float size = 10.0f)
+    bool seller_banner(const QString& name)
     {
-        elements().push_back(Text_block{
-            x, y, width, value.toStdString(), Font_id::SANS, size, size + 3.0f, {}, true });
+        const auto value = display_text(name);
+        // A multiline name can use the space above the usual title position.
+        // If necessary, use the same size as the seller details below.
+        for (const float size : { 17.0f, 8.5f }) {
+            const auto metrics = m_measurement.measure_text(
+                value, Font_id::SANS, size, size + 3.0f, k_width_mm, true);
+            const auto top = std::min(35.0f, 51.0f - pt_to_mm(metrics.height_pt));
+            if (top >= 3.0f) {
+                elements().push_back(Text_block{
+                    k_left_mm, top, k_width_mm, value, Font_id::SANS, size, size + 3.0f, {}, true });
+                return true;
+            }
+        }
+        return false;
     }
 
     bool table(
@@ -161,25 +231,7 @@ public:
         style.cell_padding_pt = k_cell_padding_pt;
         style.header_fill     = { m_banner.r, m_banner.g, m_banner.b };
 
-        for (int index = 0; index < static_cast<int>(table.rows.size()); ++index) {
-            const float height = pt_to_mm(mark2haru::measure_table_row_height(
-                table, index, columns, style, *m_measurement.context()));
-            if (height > k_page_bottom_mm - 25.0f) {
-                return false;
-            }
-            if (m_y + height > k_page_bottom_mm) {
-                new_page();
-                if (table.has_header && index > 0) {
-                    auto header = mark2haru::layout_table_row(
-                        table, 0, columns, mm_to_pt(k_left_mm), mm_to_pt(m_y),
-                        style, *m_measurement.context());
-                    append_mark2haru_table_elements(header, elements(), false);
-                    m_y += pt_to_mm(header.height_pt);
-                    if (m_y + height > k_page_bottom_mm) {
-                        return false;
-                    }
-                }
-            }
+        auto append_row = [&](int index) {
             auto row = mark2haru::layout_table_row(
                 table, index, columns, mm_to_pt(k_left_mm), mm_to_pt(m_y),
                 style, *m_measurement.context());
@@ -206,7 +258,31 @@ public:
                 }
             }
             append_mark2haru_table_elements(row, elements(), false);
-            m_y += height;
+            m_y += pt_to_mm(row.height_pt);
+        };
+
+        // Keep the header with its first row and apply the same alignment
+        // whenever it is repeated on a continuation page.
+        const auto row_height = [&](int index) {
+            return pt_to_mm(mark2haru::measure_table_row_height(
+                table, index, columns, style, *m_measurement.context()));
+        };
+        const int first_row       = table.has_header ? 1 : 0;
+        const float header_height = table.has_header ? row_height(0) : 0.0f;
+        for (int index = first_row; index < static_cast<int>(table.rows.size()); ++index) {
+            const auto height = row_height(index);
+            if (height + header_height > k_page_bottom_mm - 25.0f) {
+                return false;
+            }
+            const bool first     = index == first_row;
+            const bool next_page = m_y + height + (first ? header_height : 0.0f) > k_page_bottom_mm;
+            if (next_page) {
+                new_page();
+            }
+            if (table.has_header && (first || next_page)) {
+                append_row(0);
+            }
+            append_row(index);
         }
         return true;
     }
@@ -275,19 +351,24 @@ Generation_result generate_invoice_pdf(const Invoice_request& request)
     if (!color(invoice_template, "banner_color", banner) || !color(invoice_template, "rule_color", rule)) {
         return failure("Template colors must use #RRGGBB notation.");
     }
-    const QString logo = text(invoice_template, "logo_image");
+    const auto logo_value = invoice_template.value("logo_image");
+    const auto logo       = logo_value.toString();
+    if ((!logo_value.isUndefined() && !logo_value.isString()) || !valid_invoice_text(logo) ||
+        !is_valid_profile_image_name(logo.toStdString()))
+    {
+        return failure("Template logo must be a relative PNG path within its directory.");
+    }
     std::string logo_path;
     float logo_height = 0.0f;
+    float logo_width  = 0.0f;
     if (!logo.isEmpty()) {
-        if (!is_valid_profile_image_name(logo.toStdString())) {
-            return failure("Template logo must be a relative PNG path within its directory.");
-        }
         logo_path = QFileInfo(QString::fromStdString(request.template_path)).absoluteDir().filePath(logo).toStdString();
         const auto dimensions = measure_png(logo_path);
         if (!dimensions.valid) {
             return failure("Cannot read the template PNG logo.");
         }
         logo_height = std::min(18.0f, 65.0f * dimensions.height_px / dimensions.width_px);
+        logo_width  = logo_height * dimensions.width_px / dimensions.height_px;
     }
 
     const Pdf_measurement measurement(default_font_family());
@@ -297,13 +378,12 @@ Generation_result generate_invoice_pdf(const Invoice_request& request)
     Invoice_layout layout(measurement, banner, rule);
     layout.elements().push_back(filled_rect_t{ 0, 0, 210.0f, 54.0f, banner });
     if (!logo_path.empty()) {
-        const auto dimensions = measure_png(logo_path);
-        const float width = logo_height * dimensions.width_px / dimensions.height_px;
         layout.elements().push_back(Image_block{
-            k_content_left_mm + k_content_width_mm - width, 51.0f - logo_height, width, logo_path });
+            k_content_left_mm + k_content_width_mm - logo_width, 51.0f - logo_height, logo_width, logo_path });
     }
-    else {
-        layout.block(k_left_mm, 35.0f, k_width_mm, text(seller, "company_name"), 17.0f);
+    else
+    if (!layout.seller_banner(text(seller, "company_name"))) {
+        return failure("The seller name is too long for the invoice banner.");
     }
     const QString seller_block = text(seller, "company_name") + "\n" +
         text(seller, "registered_address") + "\nVAT: " + text(seller, "vat_number") +
@@ -313,7 +393,7 @@ Generation_result generate_invoice_pdf(const Invoice_request& request)
     using mark2haru::Table_cell;
     using mark2haru::Table_row;
     auto cell = [](const QString& value, Inline_style style = Inline_style::NORMAL) {
-        return Table_cell{ { { value.toStdString(), style } } };
+        return Table_cell{ { { display_text(value), style } } };
     };
     const std::string table_error = "Invoice table row is too tall for an A4 page; shorten its text.";
 
@@ -339,18 +419,31 @@ Generation_result generate_invoice_pdf(const Invoice_request& request)
         return failure(table_error);
     }
     layout.y() += 12.0f;
+
+    // Keep an amount and its currency together. A line break in the numeric
+    // column would shift all subsequent amounts away from their tax labels.
+    const auto amount_width = [&](qint64 value, Font_id font = Font_id::SANS) {
+        const auto metrics = measurement.measure_text(
+            money(value).toStdString(), font, 9.0f, 0.0f, 0.0f, false);
+        return std::ceil(pt_to_mm(metrics.width_pt + 2.0f * k_cell_padding_pt));
+    };
+    float amount_width_mm = std::max({
+        35.0f, amount_width(content.net_minor), amount_width(content.gross_minor, Font_id::SANS_BOLD) });
+    for (const auto& tax : content.taxes) {
+        amount_width_mm = std::max(amount_width_mm, amount_width(tax.amount_minor));
+    }
     Table_block items{ { Table_row{ { cell("DESCRIPTION"), cell("AMOUNT") } } }, true };
     for (const auto& item : content.items) {
-        const auto first_newline = item.description.indexOf('\n');
-        const QString title = first_newline < 0 ? item.description : item.description.left(first_newline);
-        const QString detail = first_newline < 0 ? QString{} : item.description.mid(first_newline);
+        amount_width_mm = std::max(amount_width_mm, amount_width(item.net_minor));
+        const auto value         = display_text(item.description);
+        const auto first_newline = std::min(value.find('\n'), value.size());
         const Table_cell description{ {
-            { title.toStdString(), Inline_style::BOLD },
-            { detail.toStdString(), Inline_style::NORMAL },
+            { value.substr(0, first_newline), Inline_style::BOLD   },
+            { value.substr(first_newline),    Inline_style::NORMAL },
         } };
         items.rows.push_back(Table_row{ { description, cell(money(item.net_minor)) } });
     }
-    if (!layout.table(items, { 125.0f, 35.0f }, 9.0f, true)) {
+    if (!layout.table(items, { k_width_mm - amount_width_mm, amount_width_mm }, 9.0f, true)) {
         return failure(table_error);
     }
     layout.y() += 15.0f;
@@ -358,19 +451,19 @@ Generation_result generate_invoice_pdf(const Invoice_request& request)
     layout.y() += 3.0f;
     const Table_cell payment{ {
         { (content.payment_heading + "\n\n").toStdString(), Inline_style::BOLD },
-        { content.payment_details.toStdString(), Inline_style::NORMAL },
+        { display_text(content.payment_details), Inline_style::NORMAL },
     } };
     QString labels = "Subtotal\n\n";
     QString amounts = money(content.net_minor) + "\n\n";
     for (const auto& tax : content.taxes) {
         const auto wrapped = measurement.wrap_text(
-            tax.label.toStdString(), Font_id::SANS, 9.0f,
+            display_text(tax.label), Font_id::SANS, 9.0f,
             35.0f - 2.0f * k_cell_padding_pt / k_pts_per_mm);
         labels += tax.label + "\n\n";
         amounts += money(tax.amount_minor) + QString(static_cast<qsizetype>(wrapped.size()) + 1, '\n');
     }
     const Table_cell total_labels{ {
-        { labels.toStdString(), Inline_style::NORMAL },
+        { display_text(labels), Inline_style::NORMAL },
         { content.credit ? "TOTAL CREDIT" : "TOTAL", Inline_style::BOLD },
     } };
     const Table_cell total_amounts{ {
@@ -378,7 +471,8 @@ Generation_result generate_invoice_pdf(const Invoice_request& request)
         { money(content.gross_minor).toStdString(), Inline_style::BOLD },
     } };
     const Table_block payment_and_totals{ { Table_row{ { payment, total_labels, total_amounts } } }, false };
-    if (!layout.table(payment_and_totals, { 90.0f, 35.0f, 35.0f }, 9.0f, true)) {
+    const auto payment_width_mm = k_width_mm - 35.0f - amount_width_mm;
+    if (!layout.table(payment_and_totals, { payment_width_mm, 35.0f, amount_width_mm }, 9.0f, true)) {
         return failure(table_error);
     }
     layout.y() += 5.0f;
@@ -409,6 +503,9 @@ Generation_result generate_invoice_pdf(const Invoice_request& request)
         auto lock = std::make_unique<QLockFile>(directory.filePath("." + info.fileName() + ".lock"));
         lock->setStaleLockTime(0);
         if (!lock->tryLock(30000)) {
+            if (lock->error() != QLockFile::LockFailedError) {
+                return failure("Could not create or access the invoice output lock file.");
+            }
             return failure("Another briefutil run is writing an invoice output.");
         }
         locks.push_back(std::move(lock));
@@ -423,7 +520,9 @@ Generation_result generate_invoice_pdf(const Invoice_request& request)
     {
         return failure(error);
     }
-    const auto rendered = render_pdf(document, pdf_staging.staged_path().toStdString(), measurement);
+    const auto rendered = render_pdf(
+        document, pdf_staging.staged_path().toStdString(), measurement,
+        default_localization(), Render_policy::REQUIRE_EXACT_CONTENT);
     if (!rendered.ok) {
         return failure(rendered.message.empty() ? rendered.detail : rendered.message);
     }

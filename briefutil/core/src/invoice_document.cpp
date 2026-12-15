@@ -10,6 +10,22 @@
 #include <cmath>
 
 namespace briefutil {
+
+bool valid_invoice_text(const QString& value)
+{
+    if (!value.isValidUtf16()) {
+        return false;
+    }
+    for (const QChar character : value) {
+        if (character.isNull() || (character.category() == QChar::Other_Control &&
+            character != '\n' && character != '\r' && character != '\t'))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
 namespace {
 
 constexpr qint64 k_max_json_integer = 9007199254740991LL;
@@ -21,18 +37,9 @@ QString text(const QJsonObject& object, const char* name)
 
 bool valid_text(const QJsonObject& object, const char* name, bool empty = false)
 {
-    const auto value = object.value(name);
-    if (!value.isString() || (!empty && value.toString().trimmed().isEmpty())) {
-        return false;
-    }
-    for (const QChar character : value.toString()) {
-        if (character.isNull() || (character.category() == QChar::Other_Control &&
-            character != '\n' && character != '\r' && character != '\t'))
-        {
-            return false;
-        }
-    }
-    return true;
+    const auto field = object.value(name);
+    const auto value = field.toString();
+    return field.isString() && (empty || !value.trimmed().isEmpty()) && valid_invoice_text(value);
 }
 
 bool integer(const QJsonObject& object, const char* name, qint64& out)
@@ -84,7 +91,7 @@ bool totals(const QJsonObject& object, qint64& net, qint64& tax, qint64& gross)
 bool currency(const QJsonObject& object, QString& code, int& digits)
 {
     qint64 value = 0;
-    static const QRegularExpression pattern("^[A-Z]{3}$");
+    static const QRegularExpression pattern(QRegularExpression::anchoredPattern("[A-Z]{3}"));
     if (!pattern.match(text(object, "currency")).hasMatch() ||
         !integer(object, "currency_minor_digits", value) || value > 3)
     {
@@ -420,16 +427,17 @@ bool read_invoice_document(
     else if (input.value("version") == QJsonValue(2)) {
         doc.version = 2;
         valid = read_v2(input, seller, doc);
-        if ((!request.invoice_number.empty() && request.invoice_number != doc.number.toStdString()) ||
-            (!request.invoice_date.empty() && request.invoice_date != doc.date.toStdString()))
-        {
-            error = "The reserved document number and date cannot be overridden.";
-            return false;
-        }
     }
     const QJsonObject identity{ { "number", doc.number } };
     if (!valid || !identifier(identity, "number") || !iso_date(doc.date)) {
         error = "Invalid invoice document: check version, identity, dates, seller and exact monetary sums.";
+        return false;
+    }
+    if (doc.version == 2 &&
+        ((!request.invoice_number.empty() && request.invoice_number != doc.number.toStdString()) ||
+         (!request.invoice_date.empty() && request.invoice_date != doc.date.toStdString())))
+    {
+        error = "The reserved document number and date cannot be overridden.";
         return false;
     }
     return true;
