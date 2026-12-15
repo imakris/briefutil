@@ -7,8 +7,5 @@
     <Name>io.github.imakris.briefutil</Name>
     <Default>true</Default>
     <ForcedInstallation>true</ForcedInstallation>
-    <Licenses>
-        <License name="BSD 2-Clause License" file="LICENSE.txt" />
-    </Licenses>
     <Script>installscript.qs</Script>
 </Package>

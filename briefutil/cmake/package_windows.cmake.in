@@ -31,7 +31,6 @@ endforeach()
 string(TIMESTAMP release_date "%Y-%m-%d" UTC)
 configure_file("${recipe}/ifw/package.xml.in" "${package}/meta/package.xml" @ONLY)
 configure_file("${recipe}/ifw/installscript.qs" "${package}/meta/installscript.qs" COPYONLY)
-configure_file("@PROJECT_SOURCE_DIR@/../LICENSE.txt" "${package}/meta/LICENSE.txt" COPYONLY)
 configure_file("${recipe}/licenses/Qt-GPL-exception-1.0.txt"
     "${package}/data/licenses/Qt-GPL-exception-1.0.txt" COPYONLY)
 file(READ "${recipe}/ifw/notice.txt" installer_notice)
