@@ -1,0 +1,14 @@
+Qt Installer Framework
+
+The installer and maintenance tool use Qt Installer Framework 4.11.1,
+copyright © The Qt Company Ltd. and other contributors, under the GNU
+General Public License version 3 with The Qt Company GPL Exception 1.0.
+The framework uses static Qt 6.9.3 under GPL version 3.
+See GPL-3.0.txt, Qt-GPL-exception-1.0.txt and third-party.txt.
+
+The complete upstream sources are available to everyone at
+https://download.qt.io/official_releases/qt-installer-framework/4.11.1/installer-framework-everywhere-src-4.11.1.tar.xz
+https://download.qt.io/archive/qt/6.9/6.9.3/single/qt-everywhere-src-6.9.3.tar.xz
+
+To rebuild the installer engine with a static Qt build, follow
+https://doc.qt.io/qtinstallerframework/ifw-getting-started.html

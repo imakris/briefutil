@@ -1,0 +1,26 @@
+briefutil for Windows
+
+briefutil and mark2haru are distributed under their respective BSD 2-Clause
+licenses in briefutil.txt and mark2haru.txt. The renderer uses miniz and
+DejaVu fonts. See miniz.txt and DejaVu.txt for their terms.
+
+Qt
+
+The application uses shared Qt @Qt6_VERSION@ libraries, plugins and QML modules.
+Copyright © The Qt Company Ltd. and other contributors. Qt and its use here
+are covered by the GNU Lesser General Public License version 3. See
+LGPL-3.0.txt, GPL-3.0.txt and the additional notices in third-party.txt.
+
+Download the matching Qt sources, including the bundled libraries, from
+https://download.qt.io/archive/qt/@Qt6_VERSION_MAJOR@.@Qt6_VERSION_MINOR@/@Qt6_VERSION@/single/qt-everywhere-src-@Qt6_VERSION@.tar.xz
+
+You may modify Qt and reverse engineer the application to debug those
+modifications. To use a replacement, build compatible shared Release
+libraries for the same Windows architecture and compiler ABI. Close the
+application and replace the Qt DLLs beside briefutil.exe and their matching
+plugins and QML modules, preserving their names and directory structure.
+https://doc.qt.io/qt-6/windows-building.html
+
+Windows packages built with MSVC include Microsoft Visual C++ runtime DLLs,
+copyright © Microsoft Corporation, distributed under the Visual Studio terms.
+https://learn.microsoft.com/en-us/visualstudio/releases/2026/redistribution

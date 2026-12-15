@@ -80,11 +80,4 @@ install(TARGETS briefutil
     BUNDLE DESTINATION .
 )
 
-if(WIN32)
-    qt_generate_deploy_app_script(
-        TARGET briefutil
-        OUTPUT_SCRIPT briefutil_deploy_qt
-        NO_UNSUPPORTED_PLATFORM_ERROR
-    )
-    install(SCRIPT ${briefutil_deploy_qt})
-endif()
+install(FILES "$<TARGET_FILE_DIR:briefutil>/briefutil_app_build_info.ini" DESTINATION bin)

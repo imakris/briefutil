@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 
-project(briefutil VERSION 0.2.0 LANGUAGES C CXX)
+project(briefutil VERSION 0.3.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -49,6 +49,9 @@ set(_briefutil_saved_cxx_standard "${CMAKE_CXX_STANDARD}")
 set(_briefutil_saved_cxx_standard_required "${CMAKE_CXX_STANDARD_REQUIRED}")
 set(_briefutil_saved_cxx_extensions "${CMAKE_CXX_EXTENSIONS}")
 FetchContent_MakeAvailable(mark2haru)
+# The application links the renderer but does not distribute its development
+# kit. In particular, its own install rules put a second font set under share/.
+set_property(DIRECTORY "${mark2haru_SOURCE_DIR}" PROPERTY EXCLUDE_FROM_ALL TRUE)
 set(CMAKE_CXX_STANDARD "${_briefutil_saved_cxx_standard}")
 set(CMAKE_CXX_STANDARD_REQUIRED "${_briefutil_saved_cxx_standard_required}")
 set(CMAKE_CXX_EXTENSIONS "${_briefutil_saved_cxx_extensions}")
@@ -200,26 +203,25 @@ if(BRIEFUTIL_BUILD_GUI)
 endif()
 add_subdirectory(tests)
 briefutil_install_compiler_runtime_dlls()
-install(DIRECTORY "${MARK2HARU_BUNDLED_FONT_DIR}/"
-    DESTINATION bin/fonts
-    FILES_MATCHING PATTERN "*.ttf"
-)
+foreach(font IN LISTS MARK2HARU_BUNDLED_FONT_FILES)
+    install(FILES "${MARK2HARU_BUNDLED_FONT_DIR}/${font}" DESTINATION bin/fonts)
+endforeach()
+install(FILES "${PROJECT_SOURCE_DIR}/../LICENSE.txt" DESTINATION licenses RENAME briefutil.txt)
+install(FILES "${mark2haru_SOURCE_DIR}/LICENSE" DESTINATION licenses RENAME mark2haru.txt)
+install(FILES "${mark2haru_SOURCE_DIR}/third_party/miniz/LICENSE" DESTINATION licenses RENAME miniz.txt)
+install(FILES "${MARK2HARU_BUNDLED_FONT_DIR}/LICENSE.DejaVu" DESTINATION licenses RENAME DejaVu.txt)
 
 # ============================================================================
 # Packaging
 # ============================================================================
 
-set(CPACK_PACKAGE_NAME "briefutil")
-set(CPACK_PACKAGE_VENDOR "briefutil")
-set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Utility for generating PDF letters with Qt Quick.")
-set(CPACK_PACKAGE_VERSION ${PROJECT_VERSION})
-
-if(WIN32)
-    set(CPACK_GENERATOR "NSIS")
-    set(CPACK_NSIS_DISPLAY_NAME "briefutil")
-    set(CPACK_NSIS_CONTACT "noreply@example.com")
-    set(CPACK_NSIS_INSTALL_ROOT "$PROGRAMFILES64")
-    set(CPACK_NSIS_ENABLE_UNINSTALL_BEFORE_INSTALL ON)
+if(WIN32 AND BRIEFUTIL_BUILD_GUI)
+    include(cmake/windows_install.cmake)
+else()
+    set(CPACK_PACKAGE_NAME "briefutil")
+    set(CPACK_PACKAGE_VENDOR "Ioannis Makris")
+    set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Utility for generating PDF letters.")
+    set(CPACK_PACKAGE_VERSION ${PROJECT_VERSION})
+    set(CPACK_RESOURCE_FILE_LICENSE "${PROJECT_SOURCE_DIR}/../LICENSE.txt")
+    include(CPack)
 endif()
-
-include(CPack)

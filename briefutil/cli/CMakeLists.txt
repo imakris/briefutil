@@ -15,7 +15,8 @@ install(TARGETS briefutil_cli
     RUNTIME DESTINATION bin
 )
 
-if(WIN32)
+# The GUI and CLI share one installed Qt runtime.
+if(WIN32 AND NOT BRIEFUTIL_BUILD_GUI)
     qt_generate_deploy_app_script(
         TARGET briefutil_cli
         OUTPUT_SCRIPT briefutil_cli_deploy_qt

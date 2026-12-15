@@ -1,4 +1,5 @@
 @echo off
+setlocal
 REM ========================================================================
 REM build_portable.bat - Build portable distribution of briefutil
 REM ========================================================================
@@ -30,9 +31,6 @@ if not exist "%~dp0build_config.bat" (
     exit /b 1
 )
 call "%~dp0build_config.bat"
-
-set WINDEPLOYQT=%QT_PREFIX%\bin\windeployqt.exe
-set QML_DIR=%~dp0briefutil\app\qml
 
 set BUILD_DIR=%~dp0build_portable
 set DIST_DIR=%~dp0dist
@@ -85,116 +83,40 @@ echo [3/5] Assembling portable distribution ...
 set PORTABLE_DIR=%DIST_DIR%\portable
 set RUNTIME_DIR=%PORTABLE_DIR%\briefutil_runtime
 if exist "%PORTABLE_DIR%" rmdir /s /q "%PORTABLE_DIR%"
-mkdir "%PORTABLE_DIR%"
-mkdir "%RUNTIME_DIR%"
+if exist "%PORTABLE_DIR%" (
+    echo ERROR: Failed to clear the previous portable directory.
+    exit /b 1
+)
 
-REM The POST_BUILD steps in CMakeLists already ran windeployqt and copied
-REM runtime DLLs into the build/app/ directory.  Copy only the distributable
-REM files, not build artefacts (CMakeFiles, autogen, .obj, etc.).
-copy /y "%BUILD_DIR%\app\briefutil_portable_launcher.exe" "%PORTABLE_DIR%\briefutil.exe" >nul
-if errorlevel 1 (
-    echo ERROR: briefutil_portable_launcher.exe not found in build output.
-    exit /b 1
-)
-copy /y "%BUILD_DIR%\app\briefutil.exe" "%RUNTIME_DIR%\briefutil.exe" >nul
-if errorlevel 1 (
-    echo ERROR: briefutil.exe not found in build output.
-    exit /b 1
-)
-copy /y "%BUILD_DIR%\cli\briefutil_cli.exe" "%RUNTIME_DIR%\briefutil_cli.exe" >nul
-if errorlevel 1 (
-    echo ERROR: briefutil_cli.exe not found in build output.
-    exit /b 1
-)
-copy /y "%BUILD_DIR%\app\briefutil_app_build_info.ini" "%RUNTIME_DIR%\briefutil_app_build_info.ini" >nul
-if errorlevel 1 (
-    echo ERROR: briefutil_app_build_info.ini not found in build output.
-    exit /b 1
-)
-copy /y "%BUILD_DIR%\app\*.dll" "%RUNTIME_DIR%\" >nul
-if exist "%BUILD_DIR%\app\fonts" (
-    xcopy /e /i /q /y "%BUILD_DIR%\app\fonts" "%RUNTIME_DIR%\fonts" >nul
-    if errorlevel 1 (
-        echo ERROR: Failed to copy bundled fonts.
+REM Share the installed runtime and license files with the Windows installer.
+REM The portable launchers expect bin under the name briefutil_runtime.
+"%CMAKE%" --install "%BUILD_DIR%" --config Release --prefix "%PORTABLE_DIR%"
+if errorlevel 1 exit /b 1
+"%CMAKE%" -E rename "%PORTABLE_DIR%\bin" "%RUNTIME_DIR%"
+if errorlevel 1 exit /b 1
+for %%F in (
+    briefutil.exe
+    briefutil_cli.exe
+    platforms\qwindows.dll
+    qml\QtQuick\Controls\Basic\qmldir
+    qml\QtQuick\Dialogs\qmldir
+    fonts\DejaVuSans.ttf
+) do (
+    if not exist "%RUNTIME_DIR%\%%F" (
+        echo ERROR: Missing portable dependency %%F
         exit /b 1
     )
-) else (
-    echo ERROR: Bundled fonts are missing from the app build output.
-    exit /b 1
 )
+copy /y "%BUILD_DIR%\app\briefutil_portable_launcher.exe" "%PORTABLE_DIR%\briefutil.exe" >nul
+if errorlevel 1 exit /b 1
 
 (
     echo @echo off
+    echo setlocal
     echo set "BRIEFUTIL_PORTABLE_ROOT=%%~dp0"
     echo "%%~dp0briefutil_runtime\briefutil_cli.exe" %%*
 ) > "%PORTABLE_DIR%\briefutil_cli.bat"
-
-set MISSING_DIRS=
-for %%D in (platforms imageformats iconengines tls networkinformation generic qml qmltooling) do (
-    if exist "%BUILD_DIR%\app\%%D" (
-        xcopy /e /i /q /y "%BUILD_DIR%\app\%%D" "%RUNTIME_DIR%\%%D" >nul
-        if errorlevel 1 (
-            echo WARNING: Failed to copy plugin directory %%D
-        )
-    )
-)
-if not exist "%RUNTIME_DIR%\platforms" (
-    echo ERROR: Critical plugin directory 'platforms' is missing.
-    exit /b 1
-)
-
-REM -- Prune Qt deployment extras that briefutil does not use --
-REM windeployqt is conservative for Qt Quick apps and deploys every Quick
-REM Controls style plus debugger/tooling plugins. briefutil fixes the style to
-REM Basic and removes those unused style/runtime fallbacks from the portable
-REM package.
-(
-    echo [Controls]
-    echo Style=Basic
-    echo FallbackStyle=Basic
-) > "%RUNTIME_DIR%\qtquickcontrols2.conf"
-
-for %%F in (
-    opengl32sw.dll
-    Qt6QuickControls2FluentWinUI3StyleImpl.dll
-    Qt6QuickControls2Fusion.dll
-    Qt6QuickControls2FusionStyleImpl.dll
-    Qt6QuickControls2Imagine.dll
-    Qt6QuickControls2ImagineStyleImpl.dll
-    Qt6QuickControls2Material.dll
-    Qt6QuickControls2MaterialStyleImpl.dll
-    Qt6QuickControls2Universal.dll
-    Qt6QuickControls2UniversalStyleImpl.dll
-    Qt6QuickControls2WindowsStyleImpl.dll
-    Qt6Svg.dll
-    imageformats\qgif.dll
-    imageformats\qjpeg.dll
-    imageformats\qsvg.dll
-) do (
-    if exist "%RUNTIME_DIR%\%%F" del /q "%RUNTIME_DIR%\%%F"
-)
-
-for %%D in (
-    generic
-    iconengines
-    networkinformation
-    qmltooling
-    tls
-    qml\QML
-    qml\QtQuick\Controls\FluentWinUI3
-    qml\QtQuick\Controls\Fusion
-    qml\QtQuick\Controls\Imagine
-    qml\QtQuick\Controls\Material
-    qml\QtQuick\Controls\Universal
-    qml\QtQuick\Controls\Windows
-    qml\QtQuick\NativeStyle
-) do (
-    if exist "%RUNTIME_DIR%\%%D" rmdir /s /q "%RUNTIME_DIR%\%%D"
-)
-
-for /r "%RUNTIME_DIR%\qml" %%F in (*.qmltypes *.metainfo) do (
-    if exist "%%F" del /q "%%F"
-)
+if errorlevel 1 exit /b 1
 
 REM -- Build info --
 echo.
@@ -222,9 +144,10 @@ set ZIP_NAME=briefutil_%STAMP%_w64.zip
 set ZIP_PATH=%DIST_DIR%\%ZIP_NAME%
 if exist "%ZIP_PATH%" del /q "%ZIP_PATH%"
 
-powershell -NoProfile -Command "Compress-Archive -Path '%PORTABLE_DIR%\*' -DestinationPath '%ZIP_PATH%' -Force"
+powershell -NoProfile -Command "Compress-Archive -Path (Join-Path $env:PORTABLE_DIR '*') -DestinationPath $env:ZIP_PATH -Force -ErrorAction Stop"
 if errorlevel 1 (
-    echo WARNING: ZIP creation failed. Portable directory is still available.
+    echo ERROR: ZIP creation failed. Portable directory is still available.
+    exit /b 1
 ) else (
     echo Created: %ZIP_PATH%
 )

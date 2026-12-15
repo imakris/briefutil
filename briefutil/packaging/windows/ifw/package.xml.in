@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Package>
+    <DisplayName>briefutil</DisplayName>
+    <Description>PDF letters, invoices and credit notes</Description>
+    <Version>@version@</Version>
+    <ReleaseDate>@release_date@</ReleaseDate>
+    <Name>io.github.imakris.briefutil</Name>
+    <Default>true</Default>
+    <ForcedInstallation>true</ForcedInstallation>
+    <Licenses>
+        <License name="BSD 2-Clause License" file="LICENSE.txt" />
+    </Licenses>
+    <Script>installscript.qs</Script>
+</Package>

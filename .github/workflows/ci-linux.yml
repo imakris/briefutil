@@ -10,12 +10,18 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 defaults:
   run:
     shell: bash
 
 env:
   CMAKE_BUILD_TYPE: Release
+  CMAKE_C_COMPILER_LAUNCHER: ccache
+  CMAKE_CXX_COMPILER_LAUNCHER: ccache
+  CCACHE_COMPILERCHECK: content
   LINUX_SYSTEM_DEPS: >-
     libgl-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev
     libxi-dev libxext-dev libwayland-dev libxkbcommon-dev libvulkan-dev
@@ -28,11 +34,20 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v5
+        with:
+          persist-credentials: false
 
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y ${LINUX_SYSTEM_DEPS}
+          sudo apt-get install -y ccache ${LINUX_SYSTEM_DEPS}
+
+      - name: Cache compiled objects
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ccache
+          key: linux-ccache-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: linux-ccache-
 
       - name: Install Qt
         uses: jurplel/install-qt-action@v4.3.1
@@ -50,9 +65,14 @@ jobs:
           cmake -B build -S briefutil \
             -DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE} \
             -DBRIEFUTIL_BUILD_GUI=ON
+          git -C build/_deps/mark2haru-src rev-parse HEAD
 
       - name: Build
-        run: cmake --build build --config ${CMAKE_BUILD_TYPE} --parallel
+        run: |
+          ccache --zero-stats
+          cmake --build build --config ${CMAKE_BUILD_TYPE} --parallel 4
+          ccache --show-stats
+          ccache --print-stats | grep -E '^(cache_miss|direct_cache_hit|preprocessed_cache_hit)[[:space:]]+[1-9]'
 
       - name: Run tests
         run: ctest --test-dir build --output-on-failure

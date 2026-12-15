@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Installer>
+    <Name>briefutil</Name>
+    <Version>@version@</Version>
+    <Title>briefutil</Title>
+    <Publisher>Ioannis Makris</Publisher>
+    <ProductUrl>https://github.com/imakris/briefutil</ProductUrl>
+    <InstallerApplicationIcon>briefutil</InstallerApplicationIcon>
+    <WizardStyle>Modern</WizardStyle>
+    <TargetDir>@HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders\Local AppData@/Programs/briefutil</TargetDir>
+    <StartMenuDir>briefutil</StartMenuDir>
+    <MaintenanceToolName>briefutil_maintenance</MaintenanceToolName>
+    <SupportsModify>false</SupportsModify>
+    <RemoveTargetDir>false</RemoveTargetDir>
+    <AllowNonAsciiCharacters>true</AllowNonAsciiCharacters>
+    <AllowSpaceInPath>true</AllowSpaceInPath>
+    <DisableAuthorizationFallback>true</DisableAuthorizationFallback>
+    <RepositorySettingsPageVisible>false</RepositorySettingsPageVisible>
+    <AllowRepositoriesForOfflineInstaller>false</AllowRepositoriesForOfflineInstaller>
+    <SaveDefaultRepositories>false</SaveDefaultRepositories>
+</Installer>

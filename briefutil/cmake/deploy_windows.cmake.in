@@ -1,0 +1,41 @@
+# QML lives in a hand-authored resource collection. Only an explicit scan of
+# the source directory sees imports such as the profile editor's file dialog.
+set(bin "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/bin")
+string(RANDOM LENGTH 16 ALPHABET 0123456789abcdef stage_id)
+set(stage "${CMAKE_CURRENT_LIST_DIR}/qt-runtime-${stage_id}")
+set(options)
+if("@Qt6_VERSION@" VERSION_GREATER_EQUAL "6.6")
+    list(APPEND options --skip-plugin-types qmltooling,generic,networkinformation,tls)
+endif()
+if("@Qt6_VERSION@" VERSION_GREATER_EQUAL "6.7")
+    list(APPEND options --no-system-dxc-compiler)
+endif()
+execute_process(
+    COMMAND "@BRIEFUTIL_WINDEPLOYQT@"
+        --dir "${stage}"
+        --qmldir "@PROJECT_SOURCE_DIR@/app/qml"
+        --no-compiler-runtime
+        --no-opengl-sw
+        --no-system-d3d-compiler
+        --no-translations
+        ${options}
+        "${bin}/briefutil.exe" "${bin}/briefutil_cli.exe"
+    COMMAND_ERROR_IS_FATAL ANY
+)
+
+# The application fixes its Controls style to Basic. Filter optional styles
+# when installing from our private stage, leaving existing user files alone.
+set(exclusions)
+foreach(style IN ITEMS FluentWinUI3 Fusion Imagine Material Native Universal Windows)
+    list(APPEND exclusions
+        PATTERN "qml/QtQuick/Controls/${style}" EXCLUDE
+        PATTERN "Qt6QuickControls2${style}*.dll" EXCLUDE)
+endforeach()
+file(INSTALL DESTINATION "${bin}" TYPE DIRECTORY FILES "${stage}/"
+    ${exclusions}
+    PATTERN "qml/QtQuick/NativeStyle" EXCLUDE
+    PATTERN "Qt6QuickNativeStyle*.dll" EXCLUDE
+    PATTERN "*.qmltypes" EXCLUDE
+    PATTERN "*.metainfo" EXCLUDE
+)
+file(REMOVE_RECURSE "${stage}")

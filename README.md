@@ -21,6 +21,15 @@ The letter above produces a PDF like this:
 - includes TrueType fonts and supports custom fonts
 - provides `briefutil_cli` for scriptable PDF generation
 
+## Install on Windows
+
+Download the unsigned Windows x64 installer and its SHA-256 checksum from
+[GitHub Releases](https://github.com/imakris/briefutil/releases/latest).
+Run the installer, then open `briefutil` from the Start menu. The installer
+includes the desktop app, `briefutil_cli.exe`, Qt and the PDF fonts.
+See [installation and verification](docs/building.md#windows-installer)
+for the default paths and the checksum command.
+
 ## Build and run
 
 You need CMake 3.24 or newer, a C++20 compiler, and Qt 6. From the repository

@@ -1,0 +1,48 @@
+cmake_minimum_required(VERSION 3.24)
+
+if(NOT EXISTS "${BINARYCREATOR}")
+    message(FATAL_ERROR "Pass -DBINARYCREATOR=<path to Qt IFW binarycreator.exe>")
+endif()
+if("@CMAKE_CONFIGURATION_TYPES@" STREQUAL "" AND NOT "@CMAKE_BUILD_TYPE@" STREQUAL "Release")
+    message(FATAL_ERROR "The Windows installer requires a Release build.")
+endif()
+
+set(build "${CMAKE_CURRENT_LIST_DIR}")
+set(recipe "@packaging_dir@")
+set(version "@PROJECT_VERSION@")
+set(kit "${build}/installer")
+set(package "${kit}/packages/io.github.imakris.briefutil")
+set(installer "${build}/briefutil_v${version}_windows_x64_unsigned.exe")
+
+# Re-create the generated package directory so retired DLLs cannot survive a
+# second packaging run in the same build tree.
+file(REMOVE_RECURSE "${kit}/packages")
+execute_process(
+    COMMAND "${CMAKE_COMMAND}" --install "${build}" --config Release --prefix "${package}/data"
+    COMMAND_ERROR_IS_FATAL ANY
+)
+foreach(file IN ITEMS briefutil.exe briefutil_cli.exe msvcp140.dll vcruntime140.dll
+        platforms/qwindows.dll qml/QtQuick/Controls/Basic/qmldir qml/QtQuick/Dialogs/qmldir)
+    if(NOT EXISTS "${package}/data/bin/${file}")
+        message(FATAL_ERROR "The Windows runtime is missing ${file}")
+    endif()
+endforeach()
+
+string(TIMESTAMP release_date "%Y-%m-%d" UTC)
+configure_file("${recipe}/ifw/package.xml.in" "${package}/meta/package.xml" @ONLY)
+configure_file("${recipe}/ifw/installscript.qs" "${package}/meta/installscript.qs" COPYONLY)
+configure_file("@PROJECT_SOURCE_DIR@/../LICENSE.txt" "${package}/meta/LICENSE.txt" COPYONLY)
+configure_file("${recipe}/licenses/Qt-GPL-exception-1.0.txt"
+    "${package}/data/licenses/Qt-GPL-exception-1.0.txt" COPYONLY)
+file(READ "${recipe}/ifw/notice.txt" installer_notice)
+file(APPEND "${package}/data/licenses/runtime.txt" "\n${installer_notice}")
+
+configure_file("${recipe}/ifw/config.xml.in" "${kit}/config/config.xml" @ONLY)
+configure_file("@PROJECT_SOURCE_DIR@/app/resources/briefutil_icon.ico"
+    "${kit}/config/briefutil.ico" COPYONLY)
+execute_process(
+    COMMAND "${BINARYCREATOR}" --offline-only -c "${kit}/config/config.xml"
+        -p "${kit}/packages" "${installer}"
+    COMMAND_ERROR_IS_FATAL ANY
+)
+message(STATUS "Created ${installer}")
