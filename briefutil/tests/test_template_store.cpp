@@ -41,6 +41,23 @@ int main(int argc, char* argv[])
         "BRIEFUTIL_TEMPLATE_DIR should override default template dir");
 
     std::string error;
+#if defined(Q_OS_UNIX)
+    const auto read_only = root.filePath("read-only");
+    require(QDir().mkpath(read_only), "could not create template directory");
+    const auto permissions = QFile::permissions(read_only);
+    require(QFile::setPermissions(read_only, QFile::ReadOwner | QFile::ExeOwner),
+        "could not make the template directory read-only");
+    // A privileged test account may still be able to write to the directory.
+    if (!QFileInfo(read_only).isWritable()) {
+        require(
+            !briefutil::ensure_template_dir_ready(read_only.toStdString(), &error) &&
+            error.find("lock file") != std::string::npos &&
+            error.find(".briefutil_templates_seeding") != std::string::npos,
+            "an inaccessible template lock should identify the lock file");
+    }
+    require(QFile::setPermissions(read_only, permissions), "could not restore directory permissions");
+#endif
+
     require(
         briefutil::ensure_template_dir_ready(env_template_dir.toStdString(), &error),
         "template seeding should succeed");

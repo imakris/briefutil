@@ -12,6 +12,7 @@ struct Profile_entry
     Sender_profile profile;
     std::string    path;
     std::string    base_dir;
+    std::string    source_sha256 = {};
 };
 
 std::string default_template_dir();

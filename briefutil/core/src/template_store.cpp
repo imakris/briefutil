@@ -247,11 +247,14 @@ bool ensure_template_dir_ready(const std::string& dir_path, std::string* error)
     // the losing run is told the directory is ready while it is still being
     // filled in. The marker is re-read under the lock because the winner may
     // have finished between the check above and the lock being granted.
-    QLockFile seed_lock(templates_dir.filePath(k_template_seed_lock));
+    const auto lock_path = templates_dir.filePath(k_template_seed_lock);
+    QLockFile seed_lock(lock_path);
     seed_lock.setStaleLockTime(0);
     if (!seed_lock.tryLock(k_template_seed_lock_timeout_ms)) {
         if (error) {
-            *error = "Another briefutil run is initializing the template directory.";
+            *error = seed_lock.error() == QLockFile::LockFailedError
+                ? "Another briefutil run is initializing the template directory."
+                : "Could not create or access the template lock file: " + lock_path.toStdString();
         }
         return false;
     }
@@ -286,6 +289,7 @@ std::vector<Profile_entry> discover_profiles(
                 std::move(result.profile),
                 profile_path.toStdString(),
                 QFileInfo(profile_path).absoluteDir().absolutePath().toStdString(),
+                std::move(result.source_sha256),
             });
         }
         else

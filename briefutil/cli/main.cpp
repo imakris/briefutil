@@ -7,8 +7,8 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QStringDecoder>
 #include <QStringList>
-#include <QTextStream>
 
 #include <charconv>
 #include <cmath>
@@ -24,7 +24,6 @@ struct Cli_options
     bool               invoice_mode              = false;
     std::string        recipient;
     std::string        recipient_file;
-    bool               recipient_source_provided = false;
     bool               recipient_text_provided   = false;
     std::string        subject                   = "Letter";
     std::string        body;
@@ -79,16 +78,36 @@ void print_help()
         << "  --force                Replace an existing --output file\n";
 }
 
-std::optional<std::string> read_file(const std::string& path, std::string* error)
+std::optional<std::string> read_text(const std::string& path, std::string& error)
 {
     QFile file(QString::fromStdString(path));
-    if (!file.open(QIODevice::ReadOnly)) {
-        if (error) {
-            *error = file.errorString().toStdString();
-        }
+    // On Windows a QFile wrapping FILE* reports a second read at pipe EOF as
+    // a read error. The descriptor overload preserves the normal EOF result.
+    constexpr int k_stdin_fd = 0;
+    const bool opened = path.empty()
+        ? file.open(k_stdin_fd, QIODevice::ReadOnly)
+        : file.open(QIODevice::ReadOnly);
+    if (!opened) {
+        error = file.errorString().toStdString();
         return std::nullopt;
     }
-    return QString::fromUtf8(file.readAll()).toStdString();
+    const auto bytes = file.readAll();
+    if (file.error() != QFile::NoError) {
+        error = file.errorString().toStdString();
+        return std::nullopt;
+    }
+
+    // Piped input can carry a byte-order mark. Named files are always UTF-8.
+    const auto encoding = path.empty()
+        ? QStringDecoder::encodingForData(bytes).value_or(QStringDecoder::Utf8)
+        : QStringDecoder::Utf8;
+    QStringDecoder decoder(encoding, QStringDecoder::Flag::Stateless);
+    const QString text = decoder(bytes);
+    if (decoder.hasError()) {
+        error = "Invalid text encoding.";
+        return std::nullopt;
+    }
+    return text.toStdString();
 }
 
 std::string decode_text_argument(const std::string& value)
@@ -110,6 +129,9 @@ std::string decode_text_argument(const std::string& value)
                 out.push_back('\t');
             }
             else {
+                if (next != '\\') {
+                    out.push_back('\\');
+                }
                 out.push_back(next);
             }
         }
@@ -133,9 +155,10 @@ std::string lower_ascii(std::string value)
 std::optional<std::string> value_for(
     int&               index,
     const QStringList& args,
-    const char*        option)
+    const char*        option,
+    bool               allow_empty = false)
 {
-    if (index + 1 >= args.size()) {
+    if (index + 1 >= args.size() || (!allow_empty && args[index + 1].isEmpty())) {
         std::cerr << option << " requires a value.\n";
         return std::nullopt;
     }
@@ -212,9 +235,8 @@ std::optional<Cli_options> parse_args(const QStringList& args)
     Cli_options options;
     for (int i = 1; i < args.size(); ++i) {
         const std::string arg = args[i].toUtf8().toStdString();
-        auto read_value = [&](const char* option) -> std::optional<std::string> {
-            return value_for(i, args, option);
-        };
+        auto read_value      = [&]() { return value_for(i, args, arg.c_str()); };
+        auto read_text_value = [&]() { return value_for(i, args, arg.c_str(), true); };
 
         if (arg == "--help" || arg == "-h") {
             options.help = true;
@@ -223,7 +245,7 @@ std::optional<Cli_options> parse_args(const QStringList& args)
         if (arg == "--invoice-json" || arg == "--invoice-template" ||
             arg == "--invoice-number" || arg == "--invoice-date" || arg == "--receipt")
         {
-            auto value = read_value(arg.c_str());
+            auto value = read_value();
             if (!value) {
                 return std::nullopt;
             }
@@ -236,26 +258,24 @@ std::optional<Cli_options> parse_args(const QStringList& args)
         }
         else
         if (arg == "--to") {
-            auto value = read_value("--to");
+            auto value = read_text_value();
             if (!value) {
                 return std::nullopt;
             }
-            options.recipient                 = decode_text_argument(*value);
-            options.recipient_source_provided = true;
-            options.recipient_text_provided   = true;
+            options.recipient               = decode_text_argument(*value);
+            options.recipient_text_provided = true;
         }
         else
         if (arg == "--to-file") {
-            auto value = read_value("--to-file");
+            auto value = read_value();
             if (!value) {
                 return std::nullopt;
             }
             options.recipient_file = *value;
-            options.recipient_source_provided = true;
         }
         else
         if (arg == "--subject") {
-            auto value = read_value("--subject");
+            auto value = read_text_value();
             if (!value) {
                 return std::nullopt;
             }
@@ -263,7 +283,7 @@ std::optional<Cli_options> parse_args(const QStringList& args)
         }
         else
         if (arg == "--body") {
-            auto value = read_value("--body");
+            auto value = read_text_value();
             if (!value) {
                 return std::nullopt;
             }
@@ -272,7 +292,7 @@ std::optional<Cli_options> parse_args(const QStringList& args)
         }
         else
         if (arg == "--body-file") {
-            auto value = read_value("--body-file");
+            auto value = read_value();
             if (!value) {
                 return std::nullopt;
             }
@@ -280,7 +300,7 @@ std::optional<Cli_options> parse_args(const QStringList& args)
         }
         else
         if (arg == "--profile") {
-            auto value = read_value("--profile");
+            auto value = read_value();
             if (!value) {
                 return std::nullopt;
             }
@@ -288,7 +308,7 @@ std::optional<Cli_options> parse_args(const QStringList& args)
         }
         else
         if (arg == "--profile-path") {
-            auto value = read_value("--profile-path");
+            auto value = read_value();
             if (!value) {
                 return std::nullopt;
             }
@@ -296,7 +316,7 @@ std::optional<Cli_options> parse_args(const QStringList& args)
         }
         else
         if (arg == "--template-dir") {
-            auto value = read_value("--template-dir");
+            auto value = read_value();
             if (!value) {
                 return std::nullopt;
             }
@@ -304,7 +324,7 @@ std::optional<Cli_options> parse_args(const QStringList& args)
         }
         else
         if (arg == "--output-dir") {
-            auto value = read_value("--output-dir");
+            auto value = read_value();
             if (!value) {
                 return std::nullopt;
             }
@@ -312,7 +332,7 @@ std::optional<Cli_options> parse_args(const QStringList& args)
         }
         else
         if (arg == "--output") {
-            auto value = read_value("--output");
+            auto value = read_value();
             if (!value) {
                 return std::nullopt;
             }
@@ -320,7 +340,7 @@ std::optional<Cli_options> parse_args(const QStringList& args)
         }
         else
         if (arg == "--layout") {
-            auto value = read_value("--layout");
+            auto value = read_value();
             if (!value) {
                 return std::nullopt;
             }
@@ -332,7 +352,7 @@ std::optional<Cli_options> parse_args(const QStringList& args)
         }
         else
         if (arg == "--font-sans") {
-            auto value = read_value("--font-sans");
+            auto value = read_text_value();
             if (!value) {
                 return std::nullopt;
             }
@@ -340,7 +360,7 @@ std::optional<Cli_options> parse_args(const QStringList& args)
         }
         else
         if (arg == "--font-sans-bold") {
-            auto value = read_value("--font-sans-bold");
+            auto value = read_text_value();
             if (!value) {
                 return std::nullopt;
             }
@@ -348,7 +368,7 @@ std::optional<Cli_options> parse_args(const QStringList& args)
         }
         else
         if (arg == "--font-sans-italic") {
-            auto value = read_value("--font-sans-italic");
+            auto value = read_text_value();
             if (!value) {
                 return std::nullopt;
             }
@@ -356,7 +376,7 @@ std::optional<Cli_options> parse_args(const QStringList& args)
         }
         else
         if (arg == "--font-sans-bold-italic") {
-            auto value = read_value("--font-sans-bold-italic");
+            auto value = read_text_value();
             if (!value) {
                 return std::nullopt;
             }
@@ -364,7 +384,7 @@ std::optional<Cli_options> parse_args(const QStringList& args)
         }
         else
         if (arg == "--font-mono") {
-            auto value = read_value("--font-mono");
+            auto value = read_text_value();
             if (!value) {
                 return std::nullopt;
             }
@@ -422,6 +442,7 @@ std::string env_or_empty(const char* name)
 int main(int argc, char** argv)
 {
     QCoreApplication app(argc, argv);
+    QCoreApplication::setApplicationName("briefutil");
     auto parsed = parse_args(app.arguments());
     if (!parsed) {
         return 2;
@@ -470,29 +491,28 @@ int main(int argc, char** argv)
     }
 
     std::string error;
-    if (!options.recipient_file.empty()) {
-        auto text = read_file(options.recipient_file, &error);
-        if (!text) {
-            std::cerr << "Could not read recipient file: " << error << "\n";
-            return 2;
-        }
-        options.recipient = *text;
-    }
     if (!options.body_file.empty()) {
-        auto text = read_file(options.body_file, &error);
+        auto text = read_text(options.body_file, error);
         if (!text) {
             std::cerr << "Could not read body file: " << error << "\n";
             return 2;
         }
         options.body = *text;
     }
-    if (options.recipient.empty() && !options.recipient_source_provided) {
-        QTextStream in(stdin, QIODevice::ReadOnly);
-        options.recipient = in.readAll().toStdString();
-    }
-    if (options.recipient.empty() && !options.recipient_source_provided) {
-        std::cerr << "Recipient is required. Use --to, --to-file, or stdin.\n";
-        return 2;
+    if (!options.recipient_text_provided) {
+        auto text = read_text(options.recipient_file, error);
+        if (!text) {
+            const char* message = options.recipient_file.empty()
+                ? "Could not read recipient from stdin: "
+                : "Could not read recipient file: ";
+            std::cerr << message << error << "\n";
+            return 2;
+        }
+        options.recipient = *text;
+        if (options.recipient.empty() && options.recipient_file.empty()) {
+            std::cerr << "Recipient is required. Use --to, --to-file, or stdin.\n";
+            return 2;
+        }
     }
 
     if (options.template_dir.empty()) { options.template_dir = env_or_empty("BRIEFUTIL_TEMPLATE_DIR"); }

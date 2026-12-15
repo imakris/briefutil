@@ -207,6 +207,12 @@ Generation_result generate_brief_pdf(const Generation_request& request)
     QLockFile target_lock(lock_path);
     target_lock.setStaleLockTime(0);
     if (!target_lock.tryLock(k_target_lock_timeout_ms)) {
+        if (target_lock.error() != QLockFile::LockFailedError) {
+            return failure(
+                Generation_result_code::OUTPUT_ERROR,
+                "Could not create or access the PDF lock file.",
+                lock_path.toStdString());
+        }
         return
             failure(
                 Generation_result_code::OUTPUT_ERROR,
@@ -217,7 +223,10 @@ Generation_result generate_brief_pdf(const Generation_request& request)
 
     // Refusing comes before anything is staged, so a request briefutil declines
     // leaves the output directory exactly as it found it.
-    if (!request.overwrite_output && QFileInfo::exists(q_output_path)) {
+    // A generated name can collide with another letter in the same millisecond.
+    // Only an explicitly named file can be selected for replacement.
+    const bool replace_existing = request.overwrite_output && !request.output_path.empty();
+    if (!replace_existing && QFileInfo::exists(q_output_path)) {
         return failure(
             Generation_result_code::OUTPUT_EXISTS,
             "The output PDF already exists.",
@@ -275,7 +284,7 @@ Generation_result generate_brief_pdf(const Generation_request& request)
     const Publish_outcome published = publish_staged_file(
         q_temp_path,
         q_output_path,
-        request.overwrite_output,
+        replace_existing,
         &publish_detail);
 
     if (published != Publish_outcome::PUBLISHED) {

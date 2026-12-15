@@ -184,6 +184,49 @@ static void require_language_stays_explicit()
     require(loaded.profile.language == "de", "explicit language should round-trip");
 }
 
+static void require_profile_revision_matches_the_saved_file()
+{
+    QTemporaryDir root;
+    require(root.isValid(), "could not create temporary directory");
+    const auto path = qs(root.filePath("sender.json"));
+
+    Sender_profile original;
+    original.id = "Sender";
+    std::string revision;
+    require(save_sender_profile(original, path, nullptr, false, &revision),
+        "could not create a new profile");
+    const auto loaded = load_sender_profile(path);
+    require(loaded.ok && !revision.empty() && loaded.source_sha256 == revision,
+        "a successful save and reload should identify the same revision");
+
+    auto other = original;
+    other.id = "Another Sender";
+    require(!save_sender_profile(other, path, nullptr, false),
+        "creating a new profile cannot replace an existing one");
+    require(load_sender_profile(path).source_sha256 == revision,
+        "a failed create must leave the existing profile unchanged");
+
+    auto other_revision = revision;
+    require(save_sender_profile(other, path, nullptr, true, &other_revision),
+        "an edit should replace its own revision");
+    require(other_revision != revision && load_sender_profile(path).source_sha256 == other_revision,
+        "the first editor should receive the new file revision");
+    require(!save_sender_profile(original, path, nullptr, true, &revision),
+        "a second editor must not overwrite the first edit");
+    require(
+        revision == loaded.source_sha256 &&
+        load_sender_profile(path).source_sha256 == other_revision,
+        "a refused edit must preserve the caller's revision and the current file");
+
+    QFile file(QString::fromStdString(path));
+    require(file.open(QIODevice::Append) && file.write("\n", 1) == 1,
+        "could not simulate an external edit");
+    file.close();
+    const auto edited = load_sender_profile(path);
+    require(edited.ok && edited.source_sha256 != other_revision,
+        "an edit outside the profile fields must still change the revision");
+}
+
 static void require_invalid_profiles_rejected()
 {
     QTemporaryDir root;
@@ -200,6 +243,28 @@ static void require_invalid_profiles_rejected()
     auto loads = [&](const char* name, const char* json) -> bool {
         return load_sender_profile(qs(write_profile(name, json))).ok;
     };
+
+    require(!loads("blank_id.json", R"({"id":"   "})"),
+        "a sender profile must have a nonblank id");
+    require(!loads("bad_style.json", R"({"id":"Office","style":"commerical"})"),
+        "an unknown style must not silently drop commercial details");
+    require(!loads("bad_lines.json", R"({"id":"Office","sender_lines":"Example Ltd"})"),
+        "a sender block must be an array of lines");
+    require(!loads("bad_footer.json", R"({"id":"Office","footer_lines":["Reference",123]})"),
+        "a non-string footer line must not become blank");
+    require(!loads("bad_image_type.json", R"({"id":"Office","signature_image":1})"),
+        "a non-string image must not be silently omitted");
+    require(!loads("bad_image_name.json",
+        R"({"id":"Office","signature_image":"first.png\u0000other.png"})"),
+        "a signature name must not be truncated at an embedded NUL");
+    require(!loads("bad_line.json", R"({"id":"Office","sender_lines":["Acme\ud800Ltd"]})"),
+        "an unpaired surrogate in an address must not be silently dropped");
+    require(loads("valid_pair.json", R"({"id":"Office","signer_name":"A\ud83d\ude00"})"),
+        "a valid pair of surrogates should load");
+    require(!loads("bad_language_type.json", R"({"id":"Office","language":false})"),
+        "a supplied language must be a string");
+    require(loads("unknown_language.json", R"({"id":"Office","language":"fr"})"),
+        "unknown language codes should still load for normalization during generation");
 
     require(!loads("traversal_image.json", R"({
         "id": "Traversal Image",
@@ -266,6 +331,7 @@ int main(int argc, char* argv[])
     require_unique_schema_keys();
     require_schema_maps_expected_fields();
     require_language_stays_explicit();
+    require_profile_revision_matches_the_saved_file();
     require_invalid_profiles_rejected();
 
     std::printf("All sender profile schema tests passed.\n");

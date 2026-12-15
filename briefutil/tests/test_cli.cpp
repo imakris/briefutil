@@ -27,8 +27,9 @@ static int run_cli(
     const QStringList& args,
     const QString&     template_dir,
     const QString&     output_dir,
-    QString*           standard_error = nullptr,
-    QString*           standard_output = nullptr)
+    QString*           standard_error  = nullptr,
+    QString*           standard_output = nullptr,
+    const QByteArray&  standard_input  = {})
 {
     QProcess process;
     auto env = QProcessEnvironment::systemEnvironment();
@@ -36,6 +37,10 @@ static int run_cli(
     env.insert("BRIEFUTIL_OUTPUT_DIR", output_dir);
     process.setProcessEnvironment(env);
     process.start(QString::fromUtf8(BRIEFUTIL_CLI_PATH), args);
+    if (!standard_input.isEmpty()) {
+        require(process.write(standard_input) == standard_input.size(), "could not send CLI input");
+    }
+    process.closeWriteChannel();
     if (!process.waitForFinished(30000)) {
         process.kill();
         process.waitForFinished();
@@ -49,6 +54,66 @@ static int run_cli(
     }
     return process.exitCode();
 }
+
+static void check_letter_inputs(const QTemporaryDir& root)
+{
+    const QString template_dir = root.filePath("letter-templates");
+    const QString output_dir   = root.filePath("letter-inputs");
+    for (const char* option : {
+             "--to-file", "--body-file", "--profile", "--profile-path",
+             "--template-dir", "--output", "--output-dir" })
+    {
+        QStringList args{ option, "" };
+        if (args.first() != "--to-file") {
+            args << "--to" << "A";
+        }
+        QString error;
+        require(run_cli(args, template_dir, output_dir, &error) == 2 && error.contains(option),
+            "an empty path or profile argument must not select a default");
+    }
+
+    const QByteArray truncated = "M\xc3";
+    QFile input(root.filePath("truncated.txt"));
+    require(input.open(QIODevice::WriteOnly), "could not create invalid UTF-8 input");
+    require(input.write(truncated) == truncated.size(), "could not write invalid UTF-8 input");
+    input.close();
+    require(run_cli({ "--to-file", input.fileName() }, template_dir, output_dir) == 2,
+        "invalid recipient file must fail");
+    const QStringList bad_body{ "--to", "A", "--body-file", input.fileName() };
+    require(run_cli(bad_body, template_dir, output_dir) == 2,
+        "invalid body file must fail");
+    require(run_cli({}, template_dir, output_dir, nullptr, nullptr, truncated) == 2,
+        "invalid piped recipient must fail");
+    require(!QDir(output_dir).exists(), "invalid inputs must not publish a letter");
+
+    const QStringList blanks{
+        "--to", "", "--subject", "", "--body", "", "--font-sans", "", "--font-mono", "",
+    };
+    require(run_cli(blanks, template_dir, output_dir) == 0,
+        "explicit blank text and bundled font defaults should be accepted");
+    const QStringList piped{ "--subject", "Piped" };
+    const QByteArray recipient = "M\xc3\xbcller\nBerlin";
+    require(run_cli(piped, template_dir, output_dir, nullptr, nullptr, recipient) == 0,
+        "a piped UTF-8 recipient should be accepted");
+}
+
+#if defined(Q_OS_LINUX)
+static void check_default_template_dir(const QTemporaryDir& root)
+{
+    const QString data_home = root.filePath("data");
+    auto env = QProcessEnvironment::systemEnvironment();
+    env.remove("BRIEFUTIL_TEMPLATE_DIR");
+    env.insert("XDG_DATA_HOME", data_home);
+    QProcess process;
+    process.setProcessEnvironment(env);
+    process.start(QString::fromUtf8(BRIEFUTIL_CLI_PATH),
+        { "--to", "A", "--output", root.filePath("default-profile.pdf") });
+    require(process.waitForFinished(30000) && process.exitCode() == 0,
+        "CLI should seed profiles in a fresh data directory");
+    require(QFile::exists(QDir(data_home).filePath("briefutil/templates/Max Mustermann.json")),
+        "CLI and desktop should share the default template directory");
+}
+#endif
 
 // Two briefutil processes racing for one --output must serialize: exactly one
 // publishes and the loser is refused, the published PDF is whole, and neither
@@ -129,6 +194,11 @@ int main(int argc, char* argv[])
     const QString template_dir = root.filePath("templates");
     const QString output_dir   = root.filePath("output");
     QDir().mkpath(template_dir);
+
+    check_letter_inputs(root);
+#if defined(Q_OS_LINUX)
+    check_default_template_dir(root);
+#endif
 
     QString standard_output;
     int exit_code = run_cli(

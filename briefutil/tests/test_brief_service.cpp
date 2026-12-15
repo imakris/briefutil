@@ -112,6 +112,25 @@ int main(int argc, char* argv[])
         fail("rejected generation left working files behind");
     }
 
+    auto collision = request;
+    collision.output_path.clear();
+    collision.output_dir       = root.path().toStdString();
+    collision.timestamp_prefix = "2026-04-29 09-30-00-000 ";
+    collision.overwrite_output = true;
+    const auto first = briefutil::generate_brief_pdf(collision);
+    if (!first.ok) {
+        fail("could not generate the first automatically named PDF");
+    }
+    const auto auto_path    = QString::fromStdString(first.output_path);
+    const auto before_retry = read_all(auto_path);
+    collision.body = "A different letter with the same subject.";
+    const auto second = briefutil::generate_brief_pdf(collision);
+    if (second.code != briefutil::Generation_result_code::OUTPUT_EXISTS ||
+        read_all(auto_path) != before_retry)
+    {
+        fail("overwrite permission must apply only to an explicitly named PDF");
+    }
+
     request.overwrite_output = true;
     auto overwritten = briefutil::generate_brief_pdf(request);
     if (!overwritten.ok || !QFileInfo::exists(output_path)) {
@@ -300,6 +319,19 @@ int main(int argc, char* argv[])
         if (!still_staged.open(QIODevice::ReadOnly) || still_staged.readAll() != "in progress") {
             fail("a refused slot open must leave the holder's staged file untouched");
         }
+    }
+
+    // The explicit filename fits in 255 bytes, but the sibling lock does not.
+    // Failure to create it must not be reported as a competing writer.
+    auto lock_failure = request;
+    const QString file_name = QString(248, 'a') + ".pdf";
+    lock_failure.output_path = root.filePath(file_name).toStdString();
+    const auto unavailable = briefutil::generate_brief_pdf(lock_failure);
+    if (unavailable.code != briefutil::Generation_result_code::OUTPUT_ERROR ||
+        unavailable.message.find("lock file") == std::string::npos ||
+        unavailable.detail != root.filePath("." + file_name + ".lock").toStdString())
+    {
+        fail("an uncreatable PDF lock should identify the lock file");
     }
 
     // A subject long enough to push the derived output name past a directory

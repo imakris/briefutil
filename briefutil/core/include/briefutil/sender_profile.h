@@ -50,12 +50,17 @@ struct Profile_load_result
     bool           ok = false;
     Sender_profile profile;
     std::string    error;
+    std::string    source_sha256 = {};
 };
 
 Profile_load_result load_sender_profile(
     const std::string&     json_path);
 
+// On replacement a supplied revision must match the current file under the
+// staging lock. Creation refuses any existing file. Success updates the revision.
 bool save_sender_profile(
     const Sender_profile&  profile,
     const std::string&     json_path,
-    std::string*           error = nullptr);
+    std::string*           error            = nullptr,
+    bool                   replace_existing = true,
+    std::string*           source_sha256    = nullptr);

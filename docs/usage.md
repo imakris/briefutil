@@ -36,9 +36,15 @@ package, use `briefutil_cli.bat`.
 | `--header-scale PCT`, `--body-scale PCT`, `--footer-scale PCT` | Font scales, `50..200` percent |
 | `--force` | Replace an existing explicit `--output` file |
 
-Use `\n` for line breaks in `--to` and `--body` text arguments. Each pair of
-alternative options is mutually exclusive. Letter options and `--force` do
-not apply to [invoice mode](invoices.md).
+In `--to` and `--body`, use `\n` for a newline, `\r` for a carriage return,
+`\t` for a tab, and `\\` for a literal backslash. For a new paragraph in the
+body, use `\n\n`. File and stdin input use the text as written.
+
+Each pair of alternative options is mutually exclusive. An explicitly empty
+`--to` or empty recipient file leaves the address blank. Input and output
+paths, template directories, and profile IDs must have a value.
+Letter options and `--force` do not apply to
+[invoice mode](invoices.md).
 
 ## Data locations
 
@@ -50,6 +56,11 @@ Windows: %APPDATA%/briefutil/templates/
 Linux:   $XDG_DATA_HOME/briefutil/templates/ (or ~/.local/share/briefutil/templates/)
 macOS:   ~/Library/Application Support/briefutil/templates/
 ```
+
+The app and CLI share this default directory. If you have profiles under
+`briefutil_cli/templates/` from an earlier CLI installation, use
+`--template-dir` to select that folder or copy your profiles and their
+images into the shared directory.
 
 The seeded files are:
 
@@ -86,9 +97,9 @@ fields are:
 
 | Field | Value |
 | --- | --- |
-| `id` | Profile name used by `--profile` |
-| `style` | `simple` or `commercial` |
-| `sender_lines` | Array of sender address lines |
+| `id` | Nonblank profile name used by `--profile` |
+| `style` | `simple` (default) or `commercial` |
+| `sender_lines` | Array of strings, one per sender address line |
 | `email` | Sender email address |
 | `language` | `en` (default) or `de` for built-in wording and date format |
 | `return_address_line` | Return address above the recipient block |
@@ -103,11 +114,14 @@ contain `..`. An empty image name omits that image.
 
 ## Markdown support
 
-The body field accepts plain text or Markdown. The implemented subset includes:
+The body field accepts plain text or Markdown. In ordinary prose, a single
+newline joins consecutive lines with a space. Leave a blank line between
+paragraphs.
 
 - paragraphs
 - bold and italic, with asterisk and underscore variants
 - headings
+- fenced code blocks with four-column tab stops
 - bullet lists
 - ordered lists
 - horizontal rules (`---`, `***`, `___`)
