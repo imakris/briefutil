@@ -8,6 +8,7 @@
 int main(int argc, char* argv[])
 {
     QGuiApplication app(argc, argv);
+    QCoreApplication::setApplicationName(QStringLiteral("briefutil"));
     QQuickStyle::setStyle("Basic");
     qmlRegisterType<Proxy>("Proxy", 1, 0, "Proxy");
     QQmlApplicationEngine engine;

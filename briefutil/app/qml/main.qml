@@ -137,7 +137,6 @@ ApplicationWindow {
                 id: profileEditorBtn
                 Layout.preferredWidth: 28
                 Layout.preferredHeight: 28
-                enabled: root.hasTemplates && w_from.currentIndex >= 0
 
                 property var profileWindow: null
 
@@ -159,9 +158,6 @@ ApplicationWindow {
                 }
 
                 onClicked: {
-                    if (!enabled) {
-                        return
-                    }
                     if (profileWindow) {
                         profileWindow.switchToProfile(w_from.currentIndex)
                         profileWindow.show()
@@ -182,6 +178,7 @@ ApplicationWindow {
                             return
                         }
                         profileWindow.windowClosed.connect(function() {
+                            profileEditorBtn.profileWindow.destroy()
                             profileEditorBtn.profileWindow = null
                         })
                         profileWindow.show()
@@ -377,6 +374,7 @@ ApplicationWindow {
                             return
                         }
                         settingsWindow.windowClosed.connect(function() {
+                            settingsBtn.settingsWindow.destroy()
                             settingsBtn.settingsWindow = null
                         })
                         settingsWindow.darkModeToggled.connect(function(dark) {

@@ -190,15 +190,10 @@ Window {
         id: folderDialog
         title: "Select template directory"
         onAccepted: {
-            var path = selectedFolder.toString()
-            path = path.replace(/^file:\/\/\//, "")
-            path = decodeURIComponent(path)
-            if (path.length > 0 && !path.endsWith("/")) {
-                path += "/"
-            }
-            settingsWin.templateDir = path
-            if (settingsWin._initialized && settingsWin.proxyObj) {
+            var path = settingsWin.proxyObj.folder_path(selectedFolder)
+            if (path.length > 0) {
                 settingsWin.proxyObj.set_template_dir(path)
+                settingsWin.templateDir = settingsWin.proxyObj.get_template_dir()
             }
         }
     }
@@ -576,7 +571,7 @@ Window {
                 }
                 onClicked: {
                     if (settingsWin.templateDir.length > 0) {
-                        folderDialog.currentFolder = "file:///" + settingsWin.templateDir.replace(/\\/g, "/")
+                        folderDialog.currentFolder = settingsWin.proxyObj.folder_url(settingsWin.templateDir)
                     }
                     folderDialog.open()
                 }

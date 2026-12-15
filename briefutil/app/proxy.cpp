@@ -248,12 +248,6 @@ static bool is_base14_font_name(const std::string& s)
     return false;
 }
 
-static bool is_supported_font_file_path(const QString& path)
-{
-    auto suffix = QFileInfo(path).suffix().toLower();
-    return suffix == "ttf";
-}
-
 static QString normalize_saved_font_input(QString value)
 {
     value = value.trimmed();
@@ -325,7 +319,7 @@ static void append_windows_registry_fonts(
     QSettings settings(registry_path, QSettings::NativeFormat);
     for (const auto& key : settings.allKeys()) {
         auto path = resolve_windows_font_path(settings.value(key).toString(), base_dirs);
-        if (path.isEmpty() || !is_supported_font_file_path(path)) {
+        if (!looks_like_font_file(path.toStdString())) {
             continue;
         }
 
@@ -367,7 +361,6 @@ static QStringList font_name_candidates(const QString& family, Font_role role)
         return candidates;
     }
 
-    candidates.push_back(base);
     switch (role) {
         case Font_role::SANS_BOLD:
             candidates
@@ -396,12 +389,14 @@ static QStringList font_name_candidates(const QString& family, Font_role role)
         case Font_role::SANS:
         case Font_role::MONO:
             candidates
+                << base
                 << (base + " Regular")
                 << (base + " Roman")
                 << (base + " Book");
             break;
         case Font_role::ANY:
             candidates
+                << base
                 << (base + " Regular")
                 << (base + " Roman")
                 << (base + " Book")
@@ -429,6 +424,8 @@ static QString resolve_windows_system_font(const QString& family, Font_role role
     const auto& fonts      = installed_windows_font_files();
     auto        candidates = font_name_candidates(family, role);
     if (role != Font_role::ANY) {
+        // A bare family such as Arial often names the regular face. Try the
+        // requested style before falling back to that exact registry entry.
         candidates.append(font_name_candidates(family, Font_role::ANY));
         candidates.removeDuplicates();
     }
@@ -484,9 +481,14 @@ static Font_family_config font_config_from_inputs(
     };
 }
 
+static QSettings app_settings()
+{
+    return QSettings(QSettings::defaultFormat(), QSettings::UserScope, "briefutil", "briefutil");
+}
+
 void Proxy::load_settings()
 {
-    QSettings s("briefutil", "briefutil");
+    auto s = app_settings();
 
     const std::pair<const char*, QString*> font_slots[] = {
         { "fonts/sans",             &m_font_sans_input },
@@ -547,7 +549,7 @@ void Proxy::load_settings()
 
 void Proxy::save_settings() const
 {
-    QSettings s("briefutil", "briefutil");
+    auto s = app_settings();
 
     const std::pair<const char*, const QString*> font_slots[] = {
         { "fonts/sans",             &m_font_sans_input },
@@ -623,15 +625,10 @@ void Proxy::install_template_watcher()
 {
     if (!m_template_watcher) {
         m_template_watcher = new QFileSystemWatcher(this);
-        connect(
-            m_template_watcher,
-            &QFileSystemWatcher::directoryChanged,
-            this,
-            [this](const QString&) {
-                if (m_discover_timer) {
-                    m_discover_timer->start();
-                }
-            });
+        connect(m_template_watcher, &QFileSystemWatcher::directoryChanged,
+            m_discover_timer, qOverload<>(&QTimer::start));
+        connect(m_template_watcher, &QFileSystemWatcher::fileChanged,
+            m_discover_timer, qOverload<>(&QTimer::start));
     }
     auto current = m_template_watcher->directories();
     if (!current.isEmpty()) {
@@ -644,14 +641,27 @@ void Proxy::install_template_watcher()
 
 void Proxy::discover_profiles()
 {
+    // In-place edits need file watches. Atomic replacements drop those
+    // watches, so register the files returned by each fresh scan.
+    const auto previous = m_template_watcher->files();
+    if (!previous.isEmpty()) {
+        m_template_watcher->removePaths(previous);
+    }
+
     m_profiles.clear();
     std::vector<std::string> errors;
     auto profiles = briefutil::discover_profiles(m_sender_template_dir.toStdString(), &errors);
+    QStringList paths;
     for (auto& entry : profiles) {
         m_profiles.push_back({
             std::move(entry.profile),
-            QString::fromStdString(entry.path),
+            QFileInfo(QString::fromStdString(entry.path)).absoluteFilePath(),
+            std::move(entry.source_sha256),
         });
+        paths.append(m_profiles.back().path);
+    }
+    if (!paths.isEmpty()) {
+        m_template_watcher->addPaths(paths);
     }
     for (const auto& error : errors) {
         qWarning("briefutil: failed to load profile: %s", error.c_str());
@@ -689,13 +699,23 @@ static QString unique_file_name(const QDir& dir, const QString& stem, const QStr
     return candidate;
 }
 
-static QString unique_profile_file_name(const QDir& dir, const QString& base_name)
+static QString profile_file_path(
+    const QDir&    dir,
+    const QString& base_name,
+    const QString& current_path = {})
 {
     QString stem = sanitize_filename(base_name);
     if (stem.isEmpty()) {
         stem = "profile";
     }
-    return unique_file_name(dir, stem, "json");
+    // Discovery excludes hidden files on Unix, even for a visible display name.
+    if (stem.startsWith('.')) {
+        stem.prepend('_');
+    }
+    if (dir.absoluteFilePath(stem + ".json") == current_path) {
+        return current_path;
+    }
+    return dir.absoluteFilePath(unique_file_name(dir, stem, "json"));
 }
 
 static QString unique_image_file_name(const QDir& dir, const QString& file_name)
@@ -1039,24 +1059,40 @@ bool Proxy::validate_font_value(const QString& v, const QString& role) const
 
     auto s = trimmed.toStdString();
     if (looks_like_font_file(s)) {
-        return QFileInfo(trimmed).exists() && is_supported_font_file_path(trimmed);
+        return QFileInfo(trimmed).isFile();
     }
     return !resolve_font_value(trimmed, font_role_from_string(role)).isEmpty();
 }
 
 bool Proxy::validate_directory_syntax_and_root(const QString& v) const
 {
-    auto trimmed = v.trimmed();
-    if (trimmed.isEmpty()) {
+    const auto path = QDir::fromNativeSeparators(v.trimmed());
+    if (path.isEmpty()) {
         return true;
     }
 
-    if (!QDir::isAbsolutePath(trimmed)) {
+#ifdef Q_OS_WIN
+    if (briefutil::classify_windows_path(path.toStdString()) != briefutil::Path_class::ABSOLUTE) {
         return false;
     }
+    if (path.startsWith("//")) {
+        // Check the share when applying it, not over the network on every keystroke.
+        return !path.section('/', 2, 2).isEmpty() && !path.section('/', 3, 3).isEmpty();
+    }
+    return QDir(path.left(3)).exists();
+#else
+    return path.startsWith('/');
+#endif
+}
 
-    QDir dir(trimmed);
-    return QDir(dir.rootPath()).exists();
+QUrl Proxy::folder_url(const QString& path) const
+{
+    return QUrl::fromLocalFile(QDir::fromNativeSeparators(path));
+}
+
+QString Proxy::folder_path(const QUrl& url) const
+{
+    return url.toLocalFile();
 }
 
 QVariantMap Proxy::get_sender_profile(int index) const
@@ -1065,8 +1101,11 @@ QVariantMap Proxy::get_sender_profile(int index) const
         return {};
     }
 
-    const auto& profile = m_profiles[index].profile;
+    const auto& entry   = m_profiles[index];
+    const auto& profile = entry.profile;
     QVariantMap result;
+    result.insert("profilePath",  entry.path);
+    result.insert("sourceSha256", QString::fromStdString(entry.source_sha256));
     for (const auto& f : k_sender_string_fields) {
         result.insert(f.qml_key, QString::fromStdString(profile.*f.member));
     }
@@ -1079,18 +1118,59 @@ QVariantMap Proxy::get_sender_profile(int index) const
     return result;
 }
 
-bool Proxy::save_sender_profile(int index, const QVariantMap& profile_data)
+int Proxy::sender_profile_index(const QVariantMap& original) const
 {
-    if (index < 0 || index >= (int)m_profiles.size()) {
-        qWarning("briefutil: cannot save sender profile: invalid index %d", index);
+    const auto path = original.value("profilePath").toString();
+    for (int i = 0; i < (int)m_profiles.size(); ++i) {
+        if (m_profiles[i].path == path) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+int Proxy::verified_profile_index(const QVariantMap& original) const
+{
+    // An external edit can precede the debounced watcher notification.
+    const int index = sender_profile_index(original);
+    if (index < 0) {
+        return -1;
+    }
+    const auto& entry    = m_profiles[index];
+    const auto  expected = original.value("sourceSha256").toString().toStdString();
+    const auto  fresh    = load_sender_profile(entry.path.toStdString());
+    if (!fresh.ok || fresh.source_sha256 != entry.source_sha256 || fresh.source_sha256 != expected) {
+        return -1;
+    }
+    return index;
+}
+
+static bool remove_profile_file(const QString& path, const std::string& expected_sha256)
+{
+    // Share the writer's slot while checking the exact version the editor
+    // loaded. A second editor may have saved since a rename began.
+    const QFileInfo target(path);
+    briefutil::Owned_staging_slot slot;
+    if (!slot.open(target.absoluteDir(), target.fileName(), nullptr)) {
         return false;
     }
+    const auto fresh = load_sender_profile(path.toStdString());
+    return fresh.ok && fresh.source_sha256 == expected_sha256 && QFile::remove(path);
+}
 
-    Sender_profile updated = m_profiles[index].profile;
+int Proxy::save_sender_profile(const QVariantMap& original, const QVariantMap& profile_data)
+{
+    const bool creating = original.isEmpty();
+    const int  index    = creating ? -1 : verified_profile_index(original);
+    if (!creating && index < 0) {
+        return -1;
+    }
+
+    Sender_profile updated = creating ? Sender_profile{} : m_profiles[index].profile;
 
     auto id = profile_data.value("id").toString().trimmed();
-    if (id.isEmpty()) {
-        return false;
+    if (id.isEmpty() || profile_name_exists(id, index)) {
+        return -1;
     }
     updated.id = id.toStdString();
 
@@ -1107,7 +1187,7 @@ bool Proxy::save_sender_profile(int index, const QVariantMap& profile_data)
 
     auto signature_image = normalize_asset_name(profile_data.value("signatureImage").toString());
     if (!validate_profile_image_name(signature_image)) {
-        return false;
+        return -1;
     }
     updated.signature_image = signature_image.toStdString();
 
@@ -1117,11 +1197,11 @@ bool Proxy::save_sender_profile(int index, const QVariantMap& profile_data)
     auto logo_image = normalize_asset_name(profile_data.value("logoImage").toString());
     if (updated.style == Profile_style::COMMERCIAL) {
         if (!validate_profile_image_name(logo_image)) {
-            return false;
+            return -1;
         }
         color_t top_rule_color;
         if (!parse_hex_color(profile_data.value("topRuleColor").toString(), top_rule_color)) {
-            return false;
+            return -1;
         }
         updated.top_rule_color = top_rule_color;
     }
@@ -1131,76 +1211,48 @@ bool Proxy::save_sender_profile(int index, const QVariantMap& profile_data)
 
     // If the id changed, rename the backing JSON file as well so that the
     // template directory stays consistent with the in-memory profile list.
-    const QString old_path   = m_profiles[index].path;
-    QString       save_path  = old_path;
-    const bool    id_changed = updated.id != m_profiles[index].profile.id;
-    if (id_changed) {
-        QString safe_id = sanitize_filename(QString::fromStdString(updated.id));
-        if (safe_id.isEmpty()) {
-            safe_id = "profile";
-        }
-        QDir dir(m_sender_template_dir);
+    const QString old_path   = creating ? QString() : m_profiles[index].path;
+    const bool    id_changed = creating || updated.id != m_profiles[index].profile.id;
+    const QString save_path  = id_changed
+        ? profile_file_path(QDir(m_sender_template_dir), id, old_path)
+        : old_path;
 
-        // Don't clobber another profile's file.
-        QString candidate_name = safe_id + ".json";
-        QFileInfo old_info(old_path);
-        if (dir.exists(candidate_name)
-            && QFileInfo(dir.filePath(candidate_name)).absoluteFilePath()
-               != old_info.absoluteFilePath())
-        {
-            int counter = 2;
-            while (dir.exists(safe_id + " " + QString::number(counter) + ".json")) {
-                counter++;
-            }
-            candidate_name = safe_id + " " + QString::number(counter) + ".json";
-        }
-        save_path = dir.filePath(candidate_name);
-    }
-
+    const bool replacing = save_path == old_path;
+    std::string digest = replacing ? m_profiles[index].source_sha256 : std::string();
     std::string error;
-    if (!::save_sender_profile(updated, save_path.toStdString(), &error)) {
+    if (!::save_sender_profile(updated, save_path.toStdString(), &error, replacing, &digest)) {
         qWarning("briefutil: failed to save profile '%s': %s",
             qPrintable(save_path),
             error.c_str());
-        return false;
+        return -1;
     }
 
-    if (id_changed
-        && QFileInfo(save_path).absoluteFilePath()
-           != QFileInfo(old_path).absoluteFilePath())
-    {
-        if (!QFile::remove(old_path)) {
+    if (creating) {
+        m_profiles.push_back({std::move(updated), save_path, std::move(digest)});
+        emit sender_templates_changed();
+        return (int)m_profiles.size() - 1;
+    }
+
+    if (save_path != old_path) {
+        if (!remove_profile_file(old_path, m_profiles[index].source_sha256)) {
             qWarning("briefutil: saved profile to '%s' but could not remove the "
                 "previous file '%s'; it may reappear as a duplicate until removed.",
                 qPrintable(save_path),
                 qPrintable(old_path));
         }
-        m_profiles[index].path = save_path;
     }
 
-    m_profiles[index].profile = std::move(updated);
+    m_profiles[index] = {std::move(updated), save_path, std::move(digest)};
     if (id_changed) {
         emit sender_templates_changed();
     }
-    return true;
+    return index;
 }
 
-int Proxy::create_new_profile()
+int Proxy::clone_sender_profile(const QVariantMap& original)
 {
-    QString base_name = "New Profile";
-    QDir dir(m_sender_template_dir);
-
-    Sender_profile_entry entry;
-    entry.path = dir.filePath(unique_profile_file_name(dir, base_name));
-    m_profiles.push_back(std::move(entry));
-
-    emit sender_templates_changed();
-    return (int)m_profiles.size() - 1;
-}
-
-int Proxy::clone_sender_profile(int index)
-{
-    if (index < 0 || index >= (int)m_profiles.size()) {
+    const int index = verified_profile_index(original);
+    if (index < 0) {
         return -1;
     }
 
@@ -1209,20 +1261,18 @@ int Proxy::clone_sender_profile(int index)
     entry.profile = m_profiles[index].profile;
 
     QString base_id = QString::fromStdString(entry.profile.id).trimmed();
-    if (base_id.isEmpty()) {
-        base_id = "New Profile";
-    }
-
     QString candidate_id = base_id + " Copy";
     int     counter      = 2;
     while (profile_name_exists(candidate_id, -1)) {
         candidate_id = base_id + " Copy " + QString::number(counter++);
     }
     entry.profile.id = candidate_id.toStdString();
-    entry.path = dir.filePath(unique_profile_file_name(dir, candidate_id));
+    entry.path = profile_file_path(dir, candidate_id);
 
     std::string error;
-    if (!::save_sender_profile(entry.profile, entry.path.toStdString(), &error)) {
+    if (!::save_sender_profile(
+            entry.profile, entry.path.toStdString(), &error, false, &entry.source_sha256))
+    {
         qWarning("briefutil: failed to clone profile '%s': %s",
             qPrintable(entry.path),
             error.c_str());
@@ -1234,14 +1284,15 @@ int Proxy::clone_sender_profile(int index)
     return (int)m_profiles.size() - 1;
 }
 
-bool Proxy::delete_sender_profile(int index)
+bool Proxy::delete_sender_profile(const QVariantMap& original)
 {
-    if (index < 0 || index >= (int)m_profiles.size()) {
+    const int index = verified_profile_index(original);
+    if (index < 0) {
         return false;
     }
 
     const QString path = m_profiles[index].path;
-    if (QFileInfo::exists(path) && !QFile::remove(path)) {
+    if (!remove_profile_file(path, m_profiles[index].source_sha256)) {
         qWarning("briefutil: failed to delete sender profile '%s'",
             qPrintable(path));
         return false;

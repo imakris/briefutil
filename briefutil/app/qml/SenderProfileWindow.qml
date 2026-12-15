@@ -10,7 +10,9 @@ Window {
     readonly property int contentMargin: 15
     readonly property int minimumContentHeight: 480
     readonly property int availableContentHeight: {
-        var screenHeight = Screen.availableHeight > 0 ? Screen.availableHeight : Screen.height
+        const screenHeight = Screen.desktopAvailableHeight > 0
+            ? Math.min(Screen.desktopAvailableHeight, Screen.height)
+            : Screen.height
         return screenHeight > 0
             ? Math.max(minimumContentHeight, screenHeight - 40)
             : 100000
@@ -32,8 +34,11 @@ Window {
     signal windowClosed()
 
     property bool _initialized: false
-    property int _newProfileIndex: -1
-    property string savedProfileId: ""
+    property bool dirty: false
+    property bool saveFailed: false
+    property var loadedProfile: ({})
+    property string loadedDirectory: ""
+    property var profileNames: []
 
     property color textColor:      darkMode ? "#ffffff" : "#000000"
     property color dimTextColor:   darkMode ? "#cccccc" : "#333333"
@@ -58,14 +63,13 @@ Window {
     property string footerLines: ""
 
     readonly property bool isCommercial: profileStyle === "commercial"
-    readonly property bool profileIdDuplicate:
-        profileNameInUse(profileId.trim(), savedProfileId)
+    readonly property bool profileIdDuplicate: profileNameInUse(profileId.trim())
     readonly property bool profileIdOk: profileId.trim().length > 0 && !profileIdDuplicate
     readonly property string profileIdErrorText: profileId.trim().length === 0
         ? "Display name is required."
         : (profileIdDuplicate ? "Another sender profile already uses this display name." : "")
-    readonly property bool signatureImageOk: proxyObj ? proxyObj.validate_profile_image_name(signatureImage) : true
-    readonly property bool logoImageOk: proxyObj ? proxyObj.validate_profile_image_name(logoImage) : true
+    property bool signatureImageOk: true
+    property bool logoImageOk: true
     readonly property bool topRuleColorOk: proxyObj ? proxyObj.validate_hex_color(topRuleColor) : true
     readonly property bool profileCanSave: profileIdOk && signatureImageOk
         && (!isCommercial || (logoImageOk && topRuleColorOk))
@@ -78,188 +82,119 @@ Window {
         }
     }
 
-    onProfileIndexChanged: {
-        if (profileCombo && profileCombo.currentIndex !== profileIndex) {
-            profileCombo.currentIndex = profileIndex
-        }
-        loadProfile()
+    function validateImages() {
+        signatureImageOk = proxyObj.validate_profile_image_name(signatureImage)
+        logoImageOk = proxyObj.validate_profile_image_name(logoImage)
     }
 
-    function resetProfileFields() {
-        profileId = ""
-        savedProfileId = ""
-        profileStyle = "simple"
-        senderLines = ""
-        email = ""
-        profileLanguage = "en"
-        returnAddressLine = ""
-        closingPhrase = ""
-        signerName = ""
-        signerTitle = ""
-        signatureImage = ""
-        logoImage = ""
-        topRuleColor = "#C8C8C8"
-        footerLines = ""
-
-        if (idField) {
-            idField.text = profileId
-        }
-        if (styleCombo) {
-            styleCombo.currentIndex = 0
-        }
-        if (emailField) {
-            emailField.text = email
-        }
-        if (languageCombo) {
-            languageCombo.currentIndex = 0
-        }
-        if (closingPhraseField) {
-            closingPhraseField.text = closingPhrase
-        }
-        if (signerNameField) {
-            signerNameField.text = signerName
-        }
-        if (topRuleColorField) {
-            topRuleColorField.text = topRuleColor
-        }
-        if (senderLinesArea) {
-            senderLinesArea.text = senderLines
-        }
-        if (returnAddressArea) {
-            returnAddressArea.text = returnAddressLine
-        }
-        if (signatureImageField) {
-            signatureImageField.text = signatureImage
-        }
-        if (logoImageField) {
-            logoImageField.text = logoImage
-        }
-        if (signerTitleField) {
-            signerTitleField.text = signerTitle
-        }
-        if (footerLinesArea) {
-            footerLinesArea.text = footerLines
+    onSignatureImageChanged: validateImages()
+    onLogoImageChanged: validateImages()
+    onProfileCanSaveChanged: {
+        if (_initialized && dirty && !saveFailed && profileCanSave) {
+            saveTimer.restart()
         }
     }
 
-    function selectProfile(index, forceReload) {
-        if (profileCombo && profileCombo.currentIndex !== index) {
-            profileCombo.currentIndex = index
-        }
-        if (profileIndex !== index) {
-            profileIndex = index
-        }
-        else
-        if (forceReload) {
-            loadProfile()
-        }
+    function canLeaveProfile() {
+        return !saveFailed && (!profileCanSave || saveProfile())
     }
 
     function switchToProfile(index) {
-        saveTimer.stop()
-        saveProfile()
-        selectProfile(index, true)
+        if (profileIndex === index) {
+            return
+        }
+        if (canLeaveProfile()) {
+            loadProfile(index)
+        }
+        else {
+            refreshProfileList()
+        }
     }
 
-    onClosing: {
-        saveTimer.stop()
-        saveProfile()
-        cleanupNewProfile()
+    onClosing: function(event) {
+        if (!canLeaveProfile()) {
+            event.accepted = false
+            return
+        }
         windowClosed()
     }
 
     Component.onCompleted: {
-        if (proxyObj) {
-            proxyObj.set_window_dark_mode(editorWin, darkMode)
-        }
-        refreshProfileList()
-        if (profileCombo && profileIndex >= 0) {
-            profileCombo.currentIndex = profileIndex
-        }
-        loadProfile()
+        proxyObj.set_window_dark_mode(editorWin, darkMode)
+        loadProfile(profileIndex)
     }
 
     Connections {
-        target: proxyObj
+        target: editorWin.proxyObj
         function onSender_templates_changed() {
-            var lookupId = editorWin.profileIdOk
-                ? editorWin.profileId
-                : editorWin.savedProfileId
-            var selectedIndex = editorWin.refreshProfileList(lookupId)
-            if (selectedIndex >= 0 && selectedIndex !== editorWin.profileIndex) {
-                editorWin.profileIndex = selectedIndex
+            if (!editorWin._initialized) {
+                return
             }
-        }
-    }
 
-    function refreshProfileList(preferredId) {
-        if (!proxyObj || !profileCombo) {
-            return -1
-        }
-        var templates = proxyObj.get_sender_templates()
-        var items = []
-        for (var i = 0; i < templates.length; i++) {
-            items.push(templates[i].length > 0 ? templates[i] : "(new profile)")
-        }
-        profileCombo.model = items
-        if (items.length === 0) {
-            profileCombo.currentIndex = -1
-            return -1
-        }
-
-        var selectedIndex = -1
-        var wantedId = preferredId ? preferredId.trim() : ""
-        if (wantedId.length > 0) {
-            for (var j = 0; j < templates.length; j++) {
-                if (templates[j] === wantedId) {
-                    selectedIndex = j
-                    break
+            // Preserve pending keystrokes when the same file just moved rows.
+            // A replacement at the same row must instead supply fresh fields.
+            let index = -1
+            if (editorWin.loadedDirectory === editorWin.proxyObj.get_template_dir()) {
+                if (editorWin.profileIndex < 0) {
+                    editorWin.refreshProfileList()
+                    return
+                }
+                index = editorWin.proxyObj.sender_profile_index(editorWin.loadedProfile)
+                if (index >= 0 && editorWin.proxyObj.get_sender_profile(index).sourceSha256
+                        === editorWin.loadedProfile.sourceSha256) {
+                    editorWin.profileIndex = index
+                    editorWin.refreshProfileList()
+                    return
                 }
             }
+
+            if (editorWin.dirty) {
+                editorWin.keepDraft()
+                return
+            }
+            if (index < 0) {
+                const lastIndex = editorWin.proxyObj.get_sender_templates().length - 1
+                index = Math.min(Math.max(0, editorWin.profileIndex), lastIndex)
+            }
+            editorWin.loadProfile(index)
         }
-        if (selectedIndex < 0) {
-            selectedIndex = profileIndex
-        }
-        if (selectedIndex < 0) {
-            selectedIndex = 0
-        }
-        else
-        if (selectedIndex >= items.length) {
-            selectedIndex = items.length - 1
-        }
-        profileCombo.currentIndex = selectedIndex
-        return selectedIndex
     }
 
-    function cleanupNewProfile() {
-        if (_newProfileIndex < 0 || !proxyObj) {
-            return
-        }
-        var p = proxyObj.get_sender_profile(_newProfileIndex)
-        if (!p || !p.id || p.id.trim().length === 0) {
-            proxyObj.delete_sender_profile(_newProfileIndex)
-        }
-        _newProfileIndex = -1
+    // Keep unsaved fields visible without letting the next timer or Remove
+    // action target the file that replaced the one we were editing.
+    function keepDraft() {
+        saveTimer.stop()
+        saveFailed = true
+        profileIndex = -1
+        loadedDirectory = proxyObj.get_template_dir()
+        loadedProfile = ({})
+        refreshProfileList()
     }
 
-    function loadProfile() {
+    function refreshProfileList() {
+        const templates = proxyObj.get_sender_templates()
+        const items = []
+        for (let i = 0; i < templates.length; i++) {
+            items.push(templates[i])
+        }
+        profileNames = items
+        // A draft belongs to this editor until its first successful save.
+        profileCombo.model = profileIndex < 0 ? items.concat(["(new profile)"]) : items
+        profileCombo.currentIndex = profileIndex < 0 ? items.length : profileIndex
+        validateImages()
+    }
+
+    function loadProfile(index) {
         _initialized = false
         saveTimer.stop()
-        if (!proxyObj || profileIndex < 0) {
-            resetProfileFields()
-            return
-        }
-
-        var profile = proxyObj.get_sender_profile(profileIndex)
-        if (!profile
-            || (profile.id === undefined
-                && profile.style === undefined
-                && profile.senderLines === undefined)) {
-            resetProfileFields()
-            return
-        }
+        dirty = false
+        saveFailed = false
+        profileIndex = index
+        loadedDirectory = proxyObj.get_template_dir()
+        loadedProfile = proxyObj.get_sender_profile(index)
+        refreshProfileList()
+        const profile = loadedProfile
         profileId = profile.id || ""
-        savedProfileId = profileId.trim()
         profileStyle = profile.style || "simple"
         senderLines = profile.senderLines || ""
         email = profile.email || ""
@@ -320,17 +255,14 @@ Window {
         if (!_initialized) {
             return
         }
+        dirty = true
+        saveFailed = false
         saveTimer.restart()
     }
 
-    function profileNameInUse(name, excludedName) {
-        if (!proxyObj || name.length === 0) {
-            return false
-        }
-        var excluded = excludedName ? excludedName.trim() : ""
-        var templates = proxyObj.get_sender_templates()
-        for (var i = 0; i < templates.length; i++) {
-            if (templates[i] === name && templates[i] !== excluded) {
+    function profileNameInUse(name) {
+        for (let i = 0; i < profileNames.length; i++) {
+            if (i !== profileIndex && profileNames[i] === name) {
                 return true
             }
         }
@@ -338,10 +270,18 @@ Window {
     }
 
     function saveProfile() {
-        if (!_initialized || !proxyObj || profileIndex < 0 || !profileCanSave) {
-            return
+        saveTimer.stop()
+        if (!dirty) {
+            return true
         }
-        var ok = proxyObj.save_sender_profile(profileIndex, {
+        if (!_initialized || saveFailed || !profileCanSave) {
+            return false
+        }
+
+        // The proxy announces a successful create or rename synchronously.
+        // Adopt that new identity before handling later watcher notifications.
+        _initialized = false
+        const index = proxyObj.save_sender_profile(loadedProfile, {
             id: profileId,
             style: profileStyle,
             senderLines: senderLines,
@@ -356,20 +296,21 @@ Window {
             topRuleColor: topRuleColor,
             footerLines: footerLines
         })
-        if (!ok) {
-            console.warn("Failed to save sender profile")
-            return
-        }
-        var savedId = profileId.trim()
-        savedProfileId = savedId
-        if (profileId !== savedId) {
-            _initialized = false
-            profileId = savedId
-            if (idField) {
-                idField.text = savedId
-            }
+        if (index < 0) {
             _initialized = true
+            keepDraft()
+            console.warn("Failed to save sender profile")
+            return false
         }
+        const previousId = loadedProfile.id
+        profileIndex = index
+        loadedProfile = proxyObj.get_sender_profile(index)
+        dirty = false
+        if (loadedProfile.id !== previousId) {
+            refreshProfileList()
+        }
+        _initialized = true
+        return true
     }
 
     Timer {
@@ -406,6 +347,7 @@ Window {
                     logoImageField.text = imported
                 }
             }
+            editorWin.validateImages()
             editorWin.scheduleSave()
         }
     }
@@ -529,9 +471,9 @@ Window {
                         Layout.preferredHeight: idField.implicitHeight
                         model: []
                         onActivated: function(index) {
-                            saveTimer.stop()
-                            editorWin.saveProfile()
-                            editorWin.selectProfile(index, true)
+                            if (index < editorWin.profileNames.length) {
+                                editorWin.switchToProfile(index)
+                            }
                         }
                     }
 
@@ -539,62 +481,45 @@ Window {
                         id: newProfileBtn
                         text: "New"
                         onClicked: {
-                            saveTimer.stop()
-                            editorWin.saveProfile()
-                            editorWin.cleanupNewProfile()
-
-                            var newIndex = proxyObj.create_new_profile()
-                            editorWin._newProfileIndex = newIndex
-                            editorWin.selectProfile(newIndex, true)
+                            if (editorWin.canLeaveProfile()) {
+                                editorWin.loadProfile(-1)
+                            }
                         }
                     }
 
                     ActionButton {
                         text: "Clone"
-                        enabled: editorWin.profileIndex >= 0 && editorWin.profileCanSave
+                        enabled: editorWin.profileCanSave
                         onClicked: {
-                            saveTimer.stop()
-                            editorWin.saveProfile()
-                            editorWin.cleanupNewProfile()
-
-                            var newIndex = proxyObj.clone_sender_profile(editorWin.profileIndex)
-                            if (newIndex >= 0) {
-                                editorWin.selectProfile(newIndex, true)
+                            if (editorWin.saveProfile()) {
+                                const index = editorWin.proxyObj.clone_sender_profile(editorWin.loadedProfile)
+                                if (index >= 0) {
+                                    editorWin.loadProfile(index)
+                                }
                             }
                         }
                     }
 
                     ActionButton {
                         text: "Remove"
-                        enabled: editorWin.profileIndex >= 0
+                        enabled: editorWin.dirty || editorWin.profileNames.length > 0
                         onClicked: {
-                            if (!proxyObj || editorWin.profileIndex < 0) {
+                            const index = editorWin.profileIndex
+                            if (index < 0) {
+                                editorWin.loadProfile(editorWin.profileNames.length - 1)
                                 return
                             }
-
                             saveTimer.stop()
-                            var removedIndex = editorWin.profileIndex
-                            if (editorWin._newProfileIndex === removedIndex) {
-                                editorWin._newProfileIndex = -1
+                            editorWin._initialized = false
+                            const removed = editorWin.proxyObj.delete_sender_profile(editorWin.loadedProfile)
+                            editorWin._initialized = true
+                            if (removed) {
+                                const lastIndex = editorWin.proxyObj.get_sender_templates().length - 1
+                                editorWin.loadProfile(Math.min(index, lastIndex))
                             }
                             else
-                            if (editorWin._newProfileIndex > removedIndex) {
-                                editorWin._newProfileIndex -= 1
-                            }
-                            if (!proxyObj.delete_sender_profile(removedIndex)) {
-                                return
-                            }
-
-                            editorWin.refreshProfileList()
-                            var remaining = proxyObj.get_sender_templates()
-                            if (remaining.length === 0) {
-                                var newIndex = proxyObj.create_new_profile()
-                                editorWin._newProfileIndex = newIndex
-                                editorWin.selectProfile(newIndex, true)
-                            }
-                            else {
-                                var nextIndex = Math.min(removedIndex, remaining.length - 1)
-                                editorWin.selectProfile(nextIndex, true)
+                            if (editorWin.dirty) {
+                                editorWin.keepDraft()
                             }
                         }
                     }

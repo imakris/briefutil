@@ -10,6 +10,7 @@
 #include <QUrl>
 #include <QVariantMap>
 
+#include <string>
 #include <vector>
 
 class QFileSystemWatcher;
@@ -70,16 +71,20 @@ public:
     Q_INVOKABLE void set_template_dir(const QString& v);
     Q_INVOKABLE void set_layout_preset(const QString& v);
 
-    Q_INVOKABLE bool   validate_font_value(const QString& v, const QString& role = QString()) const;
-    Q_INVOKABLE bool   validate_directory_syntax_and_root(const QString& v) const;
+    Q_INVOKABLE bool    validate_font_value(const QString& v, const QString& role = QString()) const;
+    Q_INVOKABLE bool    validate_directory_syntax_and_root(const QString& v) const;
+    Q_INVOKABLE QUrl    folder_url(const QString& path) const;
+    Q_INVOKABLE QString folder_path(const QUrl& url) const;
+
     Q_INVOKABLE QVariantMap get_sender_profile(int index) const;
-    Q_INVOKABLE bool   save_sender_profile(int index, const QVariantMap& profile);
-    Q_INVOKABLE int    create_new_profile();
-    Q_INVOKABLE int    clone_sender_profile(int index);
-    Q_INVOKABLE bool   delete_sender_profile(int index);
-    Q_INVOKABLE bool   profile_name_exists(const QString& name, int exclude_index) const;
-    Q_INVOKABLE bool   validate_profile_image_name(const QString& v) const;
-    Q_INVOKABLE bool   validate_hex_color(const QString& v) const;
+    Q_INVOKABLE int sender_profile_index(const QVariantMap& original) const;
+    // An empty original creates a profile. Return its row or -1 on failure.
+    Q_INVOKABLE int save_sender_profile(const QVariantMap& original, const QVariantMap& profile);
+    Q_INVOKABLE int  clone_sender_profile(const QVariantMap& original);
+    Q_INVOKABLE bool delete_sender_profile(const QVariantMap& original);
+
+    Q_INVOKABLE bool    validate_profile_image_name(const QString& v) const;
+    Q_INVOKABLE bool    validate_hex_color(const QString& v) const;
     Q_INVOKABLE QString import_template_image(const QUrl& source_url) const;
 
 private:
@@ -87,11 +92,14 @@ private:
     {
         Sender_profile profile;
         QString        path;
+        std::string    source_sha256;
     };
 
     void load_settings();
     void save_settings() const;
     void discover_profiles();
+    int  verified_profile_index(const QVariantMap& original) const;
+    bool profile_name_exists(const QString& name, int exclude_index) const;
     void update_font_and_save(QString& slot, const QString& v);
     void install_template_watcher();
     Localization current_localization(const Sender_profile& profile) const;
