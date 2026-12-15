@@ -20,6 +20,7 @@ jobs:
     env:
       GH_REPO: ${{ github.repository }}
       WINDOWS_RUN: ${{ inputs.windows_run_id }}
+      INSTALLER: briefutil_windows_x64_unsigned.exe
     defaults:
       run:
         shell: bash
@@ -54,16 +55,24 @@ jobs:
           files=(briefutil_v*_windows_x64_unsigned.exe)
           [[ ${#files[@]} == 1 && ${files[0]} =~ ^briefutil_(v[0-9]+\.[0-9]+\.[0-9]+)_windows_x64_unsigned\.exe$ ]]
           tag=${BASH_REMATCH[1]}
-          installer=${files[0]}
-          [[ "$(sha256sum "$installer")" == "$(tr -d '\r' < "$installer.sha256")" ]]
+          tested=${files[0]}
+          [[ "$(sha256sum "$tested")" == "$(tr -d '\r' < "$tested.sha256")" ]]
+          # Keep the README's latest-release links valid across versions.
+          mv "$tested" "$INSTALLER"
+          sha256sum "$INSTALLER" > "$INSTALLER.sha256"
+
           renderer=$(tr -d '\r\n' < mark2haru.txt)
           [[ "$renderer" =~ ^[0-9a-f]{40}$ ]]
-          cat > notes.txt <<EOF
+          if [[ "$tag" == v0.3.1 ]]; then
+            cat <<'EOF'
+          - Right-click in To, Subject or Body to cut, copy, paste or select all. Selected text stays highlighted while the menu is open.
+          - Windows setup now takes five steps and shows the briefutil envelope on the welcome page.
+
+          EOF
+          fi > notes.txt
+          cat >> notes.txt <<EOF
           The unsigned Windows x64 installer includes the briefutil desktop app and CLI.
           Please use the accompanying SHA-256 file to verify the download.
-
-          Both programs now share the default sender profile folder. To keep using profiles
-          in \`briefutil_cli/templates\`, select that folder with \`--template-dir\`.
 
           See the installed \`licenses\` directory for third-party notices and source instructions.
           This build uses [mark2haru](https://github.com/imakris/mark2haru/tree/$renderer).
@@ -75,13 +84,11 @@ jobs:
             sed 's|.*|- <&>|' >> notes.txt
           printf '\nThank you for using briefutil.\n' >> notes.txt
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          echo "installer=$installer" >> "$GITHUB_OUTPUT"
 
       - name: Tag the tested commit and publish both assets
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.release.outputs.tag }}
-          INSTALLER: ${{ steps.release.outputs.installer }}
         run: |
           # An interrupted publication may already have created this exact tag.
           ref="refs/tags/$TAG"
@@ -93,5 +100,5 @@ jobs:
             echo "::error::$TAG already points to a different revision."
             exit 1
           fi
-          gh release create "$TAG" "$INSTALLER" "$INSTALLER.sha256" --verify-tag \
+          gh release create "$TAG" "$INSTALLER" "$INSTALLER.sha256" --verify-tag --latest \
             --title "briefutil ${TAG#v}" --notes-file notes.txt
