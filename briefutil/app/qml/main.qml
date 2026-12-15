@@ -271,6 +271,7 @@ ApplicationWindow {
             id: w_to
             selectByMouse: true
             selectByKeyboard: true
+            persistentSelection: editMenu.editor === w_to && editMenu.visible
             background: Rectangle {
                 color: root.palette.base
             }
@@ -286,6 +287,7 @@ ApplicationWindow {
         TextField {
             id: w_subject
             selectByMouse: true
+            persistentSelection: editMenu.editor === w_subject && editMenu.visible
             background: Rectangle {
                 color: root.palette.base
             }
@@ -332,6 +334,7 @@ ApplicationWindow {
                     wrapMode: TextEdit.WordWrap
                     selectByMouse: true
                     selectByKeyboard: true
+                    persistentSelection: editMenu.editor === w_body && editMenu.visible
                     textFormat: TextEdit.PlainText
                     color: root.palette.text
                     selectedTextColor: root.palette.highlightedText
