@@ -19,7 +19,7 @@ struct Letter_input
 {
     std::string    recipient; // multi-line
     std::string    subject;
-    std::string    body;      // multi-line, explicit newlines preserved
+    std::string    body;      // Markdown. Soft breaks in a paragraph reflow as spaces.
     std::string    date;      // pre-formatted date string
 };
 

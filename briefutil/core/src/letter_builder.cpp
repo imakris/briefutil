@@ -2,15 +2,19 @@
 #include "briefutil/localization.h"
 #include "briefutil/pdf_measurement.h"
 #include "briefutil/pdf_renderer.h"
+#include "pdf_mark2haru_support.h"
 #include "rich_text_layout.h"
 
 #include <mark2haru/markdown.h>
 
+#include <algorithm>
 #include <cstddef>
+#include <cstdlib>
 #include <utility>
 
 
-static constexpr color_t k_black = { 0, 0, 0 };
+static constexpr color_t k_black                = { 0, 0, 0 };
+static constexpr float   k_return_rule_width_pt = 0.5f;
 
 
 // ============================================================================
@@ -34,17 +38,35 @@ static void add_fold_marks(Page& page, const letter_layout_spec_t& layout)
 static std::string build_sender_text(const Sender_profile& profile)
 {
     std::string text;
-    for (const auto& line : profile.sender_lines) {
-        if (!text.empty()) {
+    for (size_t i = 0; i < profile.sender_lines.size(); ++i) {
+        if (i != 0) {
             text += '\n';
         }
-        text += line;
+        text += profile.sender_lines[i];
     }
     if (!profile.email.empty()) {
         text += "\n\n";
         text += profile.email;
     }
     return text;
+}
+
+// Keep explicit spacing when the text already fits its column. If it needs
+// reflow, measure and draw using the same wrap policy.
+static text_metrics_t fit_text_block(Text_block& block, const Pdf_measurement& measurement)
+{
+    block.text = normalize_line_endings(std::move(block.text));
+    std::replace(block.text.begin(), block.text.end(), '\t', ' ');
+    if (!block.wrap) {
+        const auto unwrapped = measurement.measure_text(
+            block.text, block.font, block.size_pt, block.leading_pt, block.width_mm, false);
+        if (unwrapped.width_pt <= mm_to_pt(block.width_mm)) {
+            return unwrapped;
+        }
+        block.wrap = true;
+    }
+    return measurement.measure_text(
+        block.text, block.font, block.size_pt, block.leading_pt, block.width_mm, true);
 }
 
 static float footer_block_height_mm(
@@ -72,7 +94,7 @@ static float footer_block_height_mm(
 
     for (std::size_t i = 0; i < profile.footer_lines.size(); ++i) {
         const auto footer_metrics = measurement.measure_text(
-            profile.footer_lines[i],
+            normalize_line_endings(profile.footer_lines[i]),
             Font_id::SANS,
             typo.footer_text_size_pt,
             typo.footer_text_size_pt,
@@ -120,8 +142,6 @@ Build_letter_result build_letter(
     doc.page_width_mm  = layout.page_width_mm;
     doc.page_height_mm = layout.page_height_mm;
 
-    auto sender_text = build_sender_text(profile);
-
     // One load of the font family for the whole letter. It is handed back in
     // the result so the renderer draws with the metrics that placed the text.
     auto measurement = std::make_shared<const Pdf_measurement>(theme.fonts);
@@ -129,66 +149,76 @@ Build_letter_result build_letter(
         return { {}, measurement->error(), nullptr };
     }
 
-    auto ret_metrics = measurement->measure_text(
-        profile.return_address_line,
-        Font_id::SANS,
-        typo.return_size_pt,
-        0,
-        layout.address_text_w_mm,
-        false);
-    float return_rule_x2_mm = layout.address_text_x_mm + pt_to_mm(ret_metrics.width_pt);
+    Text_block sender{
+        layout.sender_x_mm, layout.sender_y_mm, layout.sender_w_mm,
+        build_sender_text(profile), Font_id::SANS, typo.sender_size_pt, typo.sender_lead_pt
+    };
+    const auto sender_metrics = fit_text_block(sender, *measurement);
+    const float sender_end_mm = sender.y_mm + pt_to_mm(sender_metrics.line_count * sender.leading_pt);
+    Text_block date{
+        layout.sender_x_mm, std::max(layout.date_y_mm, sender_end_mm), layout.sender_w_mm,
+        input.date, Font_id::SANS, typo.date_size_pt, typo.sender_lead_pt
+    };
+    const auto date_metrics = fit_text_block(date, *measurement);
 
-    auto sender_metrics = measurement->measure_text(
-        sender_text,
-        Font_id::SANS,
-        typo.sender_size_pt,
-        typo.sender_lead_pt,
-        layout.sender_w_mm,
-        false);
-    auto date_metrics = measurement->measure_text(
-        input.date,
-        Font_id::SANS,
-        typo.date_size_pt,
-        0,
-        layout.sender_w_mm,
-        false);
-
-    float sender_bottom_mm = layout.sender_y_mm + pt_to_mm(sender_metrics.height_pt);
-    float date_bottom_mm   = layout.date_y_mm + pt_to_mm(date_metrics.height_pt);
-    float info_block_bottom_mm = std::max(
+    Text_block address{
+        layout.address_text_x_mm, layout.return_y_mm, layout.address_text_w_mm,
+        profile.return_address_line, Font_id::SANS, typo.return_size_pt,
+        typo.return_size_pt * 1.2f, layout.footer_color
+    };
+    const auto address_metrics    = fit_text_block(address, *measurement);
+    const float return_rule_x2_mm = address.x_mm + pt_to_mm(address_metrics.width_pt);
+    // The measured height ends at the final baseline. Leave the descenders
+    // clear of the top edge of the stroke, which is centered on rule_y_mm.
+    const auto& face = measurement->context()->font_face(mark2haru_font_for(address.font));
+    if (face.units_per_em() == 0) {
+        return { {}, loc.error_pdf_create_failed };
+    }
+    const float descent_pt = address.size_pt * std::abs(face.descent()) / face.units_per_em();
+    const float height_mm  = pt_to_mm(address_metrics.height_pt + descent_pt + k_return_rule_width_pt * 0.5f);
+    float rule_y_mm        = layout.return_rule_y_mm;
+    // Keep the recipient in the envelope window whenever the return address
+    // can grow upwards without reaching the letterhead.
+    if (address.y_mm + height_mm > rule_y_mm) {
+        address.y_mm = std::max(layout.sender_y_mm, rule_y_mm - height_mm);
+        rule_y_mm    = std::max(rule_y_mm, address.y_mm + height_mm);
+    }
+    Text_block recipient{
+        layout.address_text_x_mm, layout.recip_y_mm + (rule_y_mm - layout.return_rule_y_mm),
+        layout.address_text_w_mm, input.recipient, Font_id::SANS, typo.recip_size_pt, typo.recip_lead_pt
+    };
+    const auto recipient_metrics = fit_text_block(recipient, *measurement);
+    const float info_bottom_mm   = std::max({
         layout.sender_y_mm + layout.info_block_min_h_mm,
-        std::max(sender_bottom_mm, date_bottom_mm));
+        date.y_mm          + pt_to_mm(date_metrics.height_pt),
+        recipient.y_mm     + pt_to_mm(recipient_metrics.height_pt)
+    });
 
-    bool  has_subject  = !input.subject.empty();
-    float subject_y_mm = info_block_bottom_mm + layout.subject_gap_mm;
-    auto  subject_metrics = measurement->measure_text(
-        input.subject,
-        Font_id::SANS_BOLD,
-        typo.body_size_pt,
-        typo.body_lead_pt,
-        body_width_mm,
-        true);
-    float subject_extra_height_mm = has_subject
-        ? pt_to_mm(subject_metrics.height_pt - typo.body_size_pt)
-        : 0.0f;
-    float body_y_mm = has_subject
-        ? (subject_y_mm + layout.subject_to_body_mm + subject_extra_height_mm)
-        : subject_y_mm;
+    const float lead_mm = pt_to_mm(typo.body_lead_pt);
+    Text_block subject{
+        layout.margin_left_mm, info_bottom_mm + layout.subject_gap_mm, body_width_mm,
+        input.subject, Font_id::SANS_BOLD, typo.body_size_pt, typo.body_lead_pt, k_black, true
+    };
+    const bool has_subject = !subject.text.empty();
+    float header_bottom_mm = info_bottom_mm;
+    float body_y_mm        = subject.y_mm;
+    if (has_subject) {
+        const auto metrics = fit_text_block(subject, *measurement);
+        header_bottom_mm   = subject.y_mm + pt_to_mm(metrics.height_pt);
+        body_y_mm         += std::max(layout.subject_to_body_mm, lead_mm)
+            + pt_to_mm((metrics.line_count - 1) * typo.body_lead_pt);
+    }
 
-    const std::string& closing_text = profile.closing_phrase.empty()
-        ? loc.closing
-        : profile.closing_phrase;
-
-    // Closing block height estimate
-    auto closing_metrics = measurement->measure_text(
-        closing_text,
-        Font_id::SANS,
-        typo.body_size_pt,
-        typo.body_lead_pt,
-        body_width_mm,
-        false);
-    float closing_height_mm = pt_to_mm(
-        layout.closing_skip_baselines * typo.body_lead_pt) + pt_to_mm(closing_metrics.height_pt);
+    // Measure the entire closing relative to the end of the body. The same
+    // offsets drive both page selection and placement on the selected page.
+    Text_block closing{
+        layout.margin_left_mm, layout.closing_skip_baselines * lead_mm, body_width_mm,
+        profile.closing_phrase.empty() ? loc.closing : profile.closing_phrase,
+        Font_id::SANS, typo.body_size_pt, typo.body_lead_pt
+    };
+    const auto closing_metrics = fit_text_block(closing, *measurement);
+    const float signature_y_mm = closing.y_mm + closing_metrics.line_count * lead_mm
+        + layout.closing_after_pad_mm;
 
     float sig_height_mm = 0;
     std::string sig_path;
@@ -202,17 +232,29 @@ Build_letter_result build_letter(
             : layout.sig_default_aspect;
         sig_height_mm = layout.sig_width_mm * aspect;
     }
+    const float signature_pad_mm = sig_path.empty() ? 0.0f : layout.signature_after_pad_mm;
+    Text_block signer{
+        layout.margin_left_mm, signature_y_mm + sig_height_mm + signature_pad_mm, body_width_mm,
+        profile.signer_name, Font_id::SANS, typo.body_size_pt, typo.body_lead_pt
+    };
+    const auto signer_metrics = fit_text_block(signer, *measurement);
+    float closing_end_mm      = signer.y_mm + pt_to_mm(signer_metrics.height_pt);
+    Text_block title{
+        layout.margin_left_mm, signer.y_mm + signer_metrics.line_count * lead_mm, body_width_mm,
+        profile.signer_title, Font_id::SANS, typo.body_size_pt, typo.body_lead_pt
+    };
     const bool has_signer_title =
         !profile.signer_title.empty() && profile.signer_title != profile.signer_name;
-    float signer_height_mm = pt_to_mm(typo.body_lead_pt);
     if (has_signer_title) {
-        signer_height_mm += pt_to_mm(typo.body_lead_pt);
+        closing_end_mm = title.y_mm + pt_to_mm(fit_text_block(title, *measurement).height_pt);
     }
-    float total_closing_mm = closing_height_mm + sig_height_mm
-        + signer_height_mm + layout.closing_extra_room_mm;
+    // The layout's reserve includes the gaps already placed above.
+    const float remaining_pad_mm = std::max(
+        0.0f, layout.closing_extra_room_mm - layout.closing_after_pad_mm - signature_pad_mm);
+    const float total_closing_mm = closing_end_mm + remaining_pad_mm;
 
     // Parse and lay out the body using the markdown-aware layout engine
-    auto body_blocks = mark2haru::parse_markdown(input.body);
+    auto body_blocks = mark2haru::parse_markdown(normalize_line_endings(input.body));
 
     Layout_params lp{ *measurement };
     lp.left_mm     = layout.margin_left_mm;
@@ -230,6 +272,9 @@ Build_letter_result build_letter(
             body_width_mm,
             *measurement,
             include_page_number) - layout.page_bottom_buffer_mm;
+        if (header_bottom_mm > page_bottom) {
+            return Layout_result{ {}, 0, loc.error_pdf_create_failed };
+        }
         auto result = layout_body(
             body_blocks,
             lp,
@@ -242,6 +287,10 @@ Build_letter_result build_letter(
         }
 
         if (result.last_page_used_mm + total_closing_mm > page_bottom) {
+            if (layout.cont_top_mm + closing_end_mm > page_bottom) {
+                result.error = loc.error_closing_does_not_fit;
+                return result;
+            }
             result.pages.push_back({});
             result.last_page_used_mm = layout.cont_top_mm;
         }
@@ -262,32 +311,6 @@ Build_letter_result build_letter(
     }
 
     int total_pages = (int)body_layout.pages.size();
-
-    // The body layout moves the closing block onto a fresh continuation page
-    // when it does not fit after the body. Guarantee it can fit there at all:
-    // a closing taller than an entire continuation-page body (an oversized
-    // signature image or a very large typography scale) cannot be placed
-    // anywhere, and must fail rather than silently overflow into the footer.
-    {
-        const float lead_mm = pt_to_mm(typo.body_lead_pt);
-        float closing_block_mm =
-            pt_to_mm(layout.closing_skip_baselines * typo.body_lead_pt)
-            + lead_mm + layout.closing_after_pad_mm;
-        if (!sig_path.empty()) {
-            closing_block_mm += sig_height_mm + layout.signature_after_pad_mm;
-        }
-        closing_block_mm += lead_mm; // signer name line
-        if (has_signer_title) {
-            closing_block_mm += lead_mm; // signer title line
-        }
-
-        const float closing_page_bottom = footer_top_y_mm(
-            profile, typo, layout, body_width_mm, *measurement, total_pages > 1)
-            - layout.page_bottom_buffer_mm;
-        if (closing_block_mm > closing_page_bottom - layout.cont_top_mm) {
-            return { {}, loc.error_closing_does_not_fit };
-        }
-    }
 
     // Build pages
     for (int pi = 0; pi < total_pages; pi++) {
@@ -326,47 +349,16 @@ Build_letter_result build_letter(
                 }
             }
 
-            page.elements.push_back(Text_block{
-                layout.sender_x_mm, layout.sender_y_mm, layout.sender_w_mm,
-                sender_text,
-                Font_id::SANS, typo.sender_size_pt, typo.sender_lead_pt,
-                k_black, false
-            });
-
-            page.elements.push_back(Text_block{
-                layout.address_text_x_mm, layout.return_y_mm, layout.address_text_w_mm,
-                profile.return_address_line,
-                Font_id::SANS, typo.return_size_pt, 0,
-                layout.footer_color, false
-            });
-
+            page.elements.push_back(std::move(sender));
+            page.elements.push_back(std::move(address));
             page.elements.push_back(line_segment_t{
-                layout.address_text_x_mm, layout.return_rule_y_mm,
-                return_rule_x2_mm, layout.return_rule_y_mm,
-                0.5f, k_black
+                layout.address_text_x_mm, rule_y_mm, return_rule_x2_mm, rule_y_mm,
+                k_return_rule_width_pt, k_black
             });
-
-            page.elements.push_back(Text_block{
-                layout.address_text_x_mm, layout.recip_y_mm, layout.address_text_w_mm,
-                input.recipient,
-                Font_id::SANS, typo.recip_size_pt, typo.recip_lead_pt,
-                k_black, false
-            });
-
-            page.elements.push_back(Text_block{
-                layout.sender_x_mm, layout.date_y_mm, layout.sender_w_mm,
-                input.date,
-                Font_id::SANS, typo.date_size_pt, 0,
-                k_black, false
-            });
-
+            page.elements.push_back(std::move(recipient));
+            page.elements.push_back(std::move(date));
             if (has_subject) {
-                page.elements.push_back(Text_block{
-                    layout.margin_left_mm, subject_y_mm, body_width_mm,
-                    input.subject,
-                    Font_id::SANS_BOLD, typo.body_size_pt, typo.body_lead_pt,
-                    k_black, true
-                });
+                page.elements.push_back(std::move(subject));
             }
         }
 
@@ -378,42 +370,19 @@ Build_letter_result build_letter(
         // -- Closing (on last page) --
         bool is_last_page = (pi == total_pages - 1);
         if (is_last_page) {
-            float closing_y = body_layout.last_page_used_mm
-                + pt_to_mm(layout.closing_skip_baselines * typo.body_lead_pt);
-
-            page.elements.push_back(Text_block{
-                layout.margin_left_mm, closing_y, body_width_mm,
-                closing_text,
-                Font_id::SANS, typo.body_size_pt, typo.body_lead_pt,
-                k_black, false
-            });
-
-            float after_closing = closing_y + pt_to_mm(typo.body_lead_pt)
-                + layout.closing_after_pad_mm;
-
+            const float body_end_mm = body_layout.last_page_used_mm;
+            closing.y_mm += body_end_mm;
+            page.elements.push_back(std::move(closing));
             if (!sig_path.empty()) {
                 page.elements.push_back(Image_block{
-                    layout.margin_left_mm, after_closing, layout.sig_width_mm,
-                    sig_path
+                    layout.margin_left_mm, body_end_mm + signature_y_mm, layout.sig_width_mm, sig_path
                 });
-                after_closing += sig_height_mm + layout.signature_after_pad_mm;
             }
-
-            page.elements.push_back(Text_block{
-                layout.margin_left_mm, after_closing, body_width_mm,
-                profile.signer_name,
-                Font_id::SANS, typo.body_size_pt, typo.body_lead_pt,
-                k_black, false
-            });
-
+            signer.y_mm += body_end_mm;
+            page.elements.push_back(std::move(signer));
             if (has_signer_title) {
-                after_closing += pt_to_mm(typo.body_lead_pt);
-                page.elements.push_back(Text_block{
-                    layout.margin_left_mm, after_closing, body_width_mm,
-                    profile.signer_title,
-                    Font_id::SANS, typo.body_size_pt, typo.body_lead_pt,
-                    k_black, false
-                });
+                title.y_mm += body_end_mm;
+                page.elements.push_back(std::move(title));
             }
         }
 
@@ -452,7 +421,8 @@ Build_letter_result build_letter(
 
         // Commercial footer lines (on every page)
         if (profile.style == Profile_style::COMMERCIAL) {
-            for (const auto& fl : profile.footer_lines) {
+            for (const auto& raw : profile.footer_lines) {
+                const auto fl = normalize_line_endings(raw);
                 const auto footer_metrics = measurement->measure_text(
                     fl,
                     Font_id::SANS,

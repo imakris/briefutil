@@ -4,6 +4,7 @@
 #include <mark2haru/font_context.h>
 #include <mark2haru/table_layout.h>
 #include <mark2haru/text_layout.h>
+#include <mark2haru/utf8_decode.h>
 
 #include <algorithm>
 #include <climits>
@@ -36,6 +37,7 @@ static float heading_space_before(int level)
 }
 
 static constexpr float k_bullet_offset_mm      = 4.0f;
+static constexpr float k_marker_gap_mm         = 0.5f;
 static constexpr float k_table_border_width_pt = 0.5f;
 
 static int saturating_list_marker_number(int start_number, size_t item_index)
@@ -50,6 +52,14 @@ static int saturating_list_marker_number(int start_number, size_t item_index)
     }
 
     return start_number + static_cast<int>(item_index);
+}
+
+static std::string list_marker(const mark2haru::List_block& list, size_t index)
+{
+    if (!list.ordered) {
+        return "\xe2\x80\xa2"; // UTF-8 bullet
+    }
+    return std::to_string(saturating_list_marker_number(list.start_number, index)) + ".";
 }
 
 
@@ -354,25 +364,30 @@ Layout_result layout_body(
             }
             else
             if constexpr (std::is_same_v<Block_type, mark2haru::List_block>) {
-                float item_left  = params.left_mm + params.typo.list_indent_mm;
-                float item_width = params.width_mm - params.typo.list_indent_mm;
-
-                for (int idx = 0; idx < (int)b.items.size(); idx++) {
+                // Reserve one column for the entire list, even when the
+                // numbering grows an extra digit partway through.
+                float indent_mm = params.typo.list_indent_mm;
+                for (size_t idx = 0; idx < b.items.size(); ++idx) {
+                    const auto marker = params.measurement.measure_text(
+                        list_marker(b, idx), Font_id::SANS, params.typo.body_size_pt, 0, 0, false);
+                    indent_mm = std::max(
+                        indent_mm, k_bullet_offset_mm + pt_to_mm(marker.width_pt) + k_marker_gap_mm);
+                    if (!b.ordered) {
+                        break;
+                    }
+                }
+                const float item_left  = params.left_mm  + indent_mm;
+                const float item_width = params.width_mm - indent_mm;
+                if (item_width <= 0.0f) {
+                    result.error = params.loc.error_pdf_create_failed;
+                    return;
+                }
+                for (size_t idx = 0; idx < b.items.size(); ++idx) {
                     cursor.ensure_space(pt_to_mm(params.typo.body_lead_pt));
-
-                    // Bullet or number
-                    std::string marker;
-                    if (b.ordered) {
-                        marker = std::to_string(
-                            saturating_list_marker_number(b.start_number, static_cast<size_t>(idx))) + ".";
-                    }
-                    else {
-                        marker = "\xe2\x80\xa2"; // UTF-8 bullet •
-                    }
 
                     cursor.current_elements().push_back(Text_span{
                         params.left_mm + k_bullet_offset_mm, cursor.m_y_mm,
-                        marker, Font_id::SANS, params.typo.body_size_pt,
+                        list_marker(b, idx), Font_id::SANS, params.typo.body_size_pt,
                         params.body_color
                     });
 
@@ -538,31 +553,40 @@ Layout_result layout_body(
 
                 // Split code into lines (preserve all whitespace) and break each
                 // line that is wider than the code area at a code point. Prose
-                // tokenization is avoided on purpose: indentation, tabs, trailing
-                // spaces and empty lines must survive.
+                // tokenization would discard indentation and trailing spaces.
+                // Expand tabs by source column so they retain their indentation
+                // across wraps without relying on a font to provide a tab glyph.
                 const float code_width_pt = mm_to_pt(params.width_mm - 2 * k_code_pad_mm);
+                constexpr size_t k_tab_columns = 4;
+                const std::string space = " ";
                 std::vector<std::string> code_lines;
                 for (const auto& raw : split_lines(b.text)) {
                     std::string fragment;
+                    size_t      column            = 0;
                     double      fragment_width_pt = 0.0;
                     for (const auto& piece : mark2haru::utf8::split_pieces(raw)) {
+                        const size_t count = piece == "\t" ? k_tab_columns - column % k_tab_columns : 1;
+                        const auto&  glyph = piece == "\t" ? space : piece;
                         const double piece_width_pt =
                             params.measurement.context()->measure_text_width(
-                                mark2haru::Pdf_font::MONO, piece, code_size_pt);
+                                mark2haru::Pdf_font::MONO, glyph, code_size_pt);
                         if (!(piece_width_pt <= code_width_pt)) {
                             // Not even one character fits the code area.
                             result.error = params.loc.error_code_does_not_fit;
                             return;
                         }
-                        if (!fragment.empty() &&
-                            fragment_width_pt + piece_width_pt > code_width_pt)
-                        {
-                            code_lines.push_back(std::move(fragment));
-                            fragment.clear();
-                            fragment_width_pt = 0.0;
+                        for (size_t i = 0; i < count; ++i) {
+                            if (!fragment.empty() &&
+                                fragment_width_pt + piece_width_pt > code_width_pt)
+                            {
+                                code_lines.push_back(std::move(fragment));
+                                fragment.clear();
+                                fragment_width_pt = 0.0;
+                            }
+                            fragment += glyph;
+                            fragment_width_pt += piece_width_pt;
                         }
-                        fragment += piece;
-                        fragment_width_pt += piece_width_pt;
+                        column += count;
                     }
                     code_lines.push_back(std::move(fragment));
                 }

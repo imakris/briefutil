@@ -21,6 +21,14 @@ inline std::string qs(const QString& s)
     return s.toStdString();
 }
 
+inline bool write_test_png(const QString& path)
+{
+    static const QByteArray k_png_bytes = QByteArray::fromBase64(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQImWP4z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==");
+    QFile file(path);
+    return file.open(QIODevice::WriteOnly) && file.write(k_png_bytes) == k_png_bytes.size();
+}
+
 // RAII test fixture: creates a temp directory, seeds it with a profile JSON
 // payload, and loads the profile. Cleans up the JSON file and the directory
 // on destruction.

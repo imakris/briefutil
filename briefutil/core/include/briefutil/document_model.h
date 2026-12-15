@@ -21,6 +21,31 @@ inline float mm_to_pt(float mm)  { return mm * k_pts_per_mm; }
 inline float pt_to_mm(float pt)  { return pt / k_pts_per_mm; }
 inline float pt_to_mm(double pt) { return static_cast<float>(pt / static_cast<double>(k_pts_per_mm)); }
 
+// Both the wrapper and the PDF writer treat a stray carriage return as a glyph.
+// Normalize display text before layout, leaving source files and snapshots intact.
+inline std::string normalize_line_endings(std::string text)
+{
+    const auto first = text.find('\r');
+    if (first == std::string::npos) {
+        return text;
+    }
+
+    size_t out = first;
+    for (size_t i = first; i < text.size(); ++i) {
+        if (text[i] == '\r') {
+            if (i + 1 < text.size() && text[i + 1] == '\n') {
+                ++i;
+            }
+            text[out++] = '\n';
+        }
+        else {
+            text[out++] = text[i];
+        }
+    }
+    text.resize(out);
+    return text;
+}
+
 // Split text on newline boundaries, preserving empty segments.
 inline std::vector<std::string> split_lines(const std::string& text)
 {

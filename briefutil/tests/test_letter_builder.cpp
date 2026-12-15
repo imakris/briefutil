@@ -12,7 +12,6 @@
 #include "test_helpers.h"
 
 #include <QCoreApplication>
-#include <QByteArray>
 #include <QDir>
 #include <QFile>
 
@@ -29,19 +28,39 @@ static bool nearly_equal(float a, float b, float eps = 0.01f)
     return std::fabs(a - b) < eps;
 }
 
-static bool write_test_signature_png(const QString& path)
+// Check the text the renderer will actually draw, without prescribing a
+// particular line break or offset for content that outgrows its usual slot.
+static bool fits_in_order(
+    const Build_letter_result&      result,
+    const Page&                     page,
+    const std::vector<std::string>& texts)
 {
-    static const QByteArray k_png_bytes = QByteArray::fromBase64(
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQImWP4z8DwHwAFAAH/e+m+7wAAAABJRU5ErkJggg==");
-    if (k_png_bytes.isEmpty()) {
-        return false;
+    float bottom = 0.0f;
+    for (const auto& text : texts) {
+        const Text_block* block = nullptr;
+        for (const auto& element : page.elements) {
+            const auto* candidate = std::get_if<Text_block>(&element);
+            if (candidate && candidate->text == text) {
+                block = candidate;
+                break;
+            }
+        }
+        if (!block || block->y_mm < bottom) {
+            std::fprintf(stderr, "FAIL: missing or overlapping text block '%s'\n", text.c_str());
+            return false;
+        }
+        const auto metrics = result.measurement->measure_text(
+            text, block->font, block->size_pt, block->leading_pt, block->width_mm, block->wrap);
+        const float width = pt_to_mm(metrics.width_pt);
+        bottom            = block->y_mm + pt_to_mm(metrics.height_pt);
+        if (width > block->width_mm + 0.01f || block->x_mm + width > result.doc.page_width_mm ||
+            bottom > result.doc.page_height_mm)
+        {
+            std::fprintf(stderr, "FAIL: text exceeds its column or page '%s'\n", text.c_str());
+            return false;
+        }
     }
-
-    QFile file(path);
-    if (!file.open(QIODevice::WriteOnly)) {
-        return false;
-    }
-    return file.write(k_png_bytes) == k_png_bytes.size();
+    return true;
 }
 
 int main(int argc, char* argv[])
@@ -597,7 +616,7 @@ int main(int argc, char* argv[])
             "Umbruchlogik zusammen mit einer Signaturgrafik ausgef\xc3\xbchrt wird.";
 
         const QString signature_path = fx.tmp_dir + "/mustermann_signature.png";
-        if (!write_test_signature_png(signature_path)) {
+        if (!write_test_png(signature_path)) {
             std::fprintf(stderr, "FAIL: could not write image test signature PNG\n");
             return 1;
         }
@@ -608,9 +627,10 @@ int main(int argc, char* argv[])
             return 1;
         }
 
+        const auto image_path = std::string(output) + ".image.pdf";
         auto rr = render_pdf(
             br.doc,
-            std::string(output) + ".image.pdf",
+            image_path,
             *br.measurement,
             default_localization());
         if (!rr.ok) {
@@ -619,6 +639,11 @@ int main(int argc, char* argv[])
                 "FAIL: image render: %s (%s)\n",
                 rr.message.c_str(),
                 rr.detail.c_str());
+            return 1;
+        }
+        QFile pdf(QString::fromStdString(image_path));
+        if (!pdf.open(QIODevice::ReadOnly) || !pdf.readAll().contains("/Subtype /Image")) {
+            std::fprintf(stderr, "FAIL: rendered PDF does not contain the signature image\n");
             return 1;
         }
         std::printf("[OK] Image-bearing corpus rendered\n");
@@ -650,20 +675,36 @@ int main(int argc, char* argv[])
         }
 
         int saturated_marker_count = 0;
+        int visible_items          = 0;
         for (const auto& page : br.doc.pages) {
+            const Text_span* marker = nullptr;
             for (const auto& element : page.elements) {
                 if (const auto* span = std::get_if<Text_span>(&element)) {
                     if (span->text == std::to_string(INT_MAX) + ".") {
                         saturated_marker_count++;
+                        marker = span;
+                    }
+                    else
+                    if (marker) {
+                        const auto metrics = br.measurement->measure_text(
+                            marker->text, marker->font, marker->size_pt, 0, 0, false);
+                        if (!nearly_equal(marker->y_mm, span->y_mm) ||
+                            marker->x_mm + pt_to_mm(metrics.width_pt) >= span->x_mm)
+                        {
+                            std::fprintf(stderr, "FAIL: list marker overlaps or leaves its item\n");
+                            return 1;
+                        }
+                        ++visible_items;
+                        marker = nullptr;
                     }
                 }
             }
         }
 
-        if (saturated_marker_count != 2) {
+        if (saturated_marker_count != 2 || visible_items != 2) {
             std::fprintf(stderr,
-                "FAIL: expected 2 saturated ordered-list markers, got %d\n",
-                saturated_marker_count);
+                "FAIL: expected 2 saturated ordered-list markers with items, got %d and %d\n",
+                saturated_marker_count, visible_items);
             return 1;
         }
         std::printf("[OK] Ordered-list markers saturate safely after parser clamp\n");
@@ -815,6 +856,109 @@ int main(int argc, char* argv[])
             return 1;
         }
         std::printf("[OK] Section font scaling applied\n");
+    }
+
+    for (float scale : { 1.0f, 2.0f }) {
+        Sender_profile profile;
+        profile.return_address_line = "Hamburg";
+        Letter_input input;
+        input.recipient = "Berlin";
+        auto theme = default_theme();
+        theme.typo.header_scale = scale;
+        const auto layout = din_5008_form_b();
+        auto br = build_letter(profile, input, "", theme, layout);
+        if (!br.error.empty() || br.doc.pages.empty()) {
+            std::fprintf(stderr, "FAIL: return address: %s\n", br.error.c_str());
+            return 1;
+        }
+        float glyph_bottom_mm = 0.0f;
+        float rule_top_mm     = 0.0f;
+        bool  anchored        = false;
+        for (const auto& element : br.doc.pages.front().elements) {
+            if (const auto* text = std::get_if<Text_block>(&element)) {
+                if (text->text == profile.return_address_line) {
+                    // The bundled DejaVu Sans 'g' extends 426 units below the baseline.
+                    glyph_bottom_mm = text->y_mm + pt_to_mm(text->size_pt * (1.0f + 426.0f / 2048.0f));
+                }
+                if (text->text == input.recipient) {
+                    anchored = nearly_equal(text->y_mm, layout.recip_y_mm);
+                }
+            }
+            if (const auto* line = std::get_if<line_segment_t>(&element)) {
+                if (nearly_equal(line->x1_mm, layout.address_text_x_mm)) {
+                    rule_top_mm = line->y1_mm - pt_to_mm(line->stroke_width_pt * 0.5f);
+                }
+            }
+        }
+        if (!anchored || glyph_bottom_mm == 0.0f || glyph_bottom_mm >= rule_top_mm) {
+            std::fprintf(stderr, "FAIL: return address overlaps its rule or moves the recipient at %.1fx\n", scale);
+            return 1;
+        }
+    }
+
+    {
+        Profile_fixture fx("briefutil_header_fit", k_default_profile_simple_json);
+        if (!fx.ok) {
+            std::fprintf(stderr, "FAIL: header-fit profile load: %s\n", fx.error.c_str());
+            return 1;
+        }
+        fx.profile.signature_image.clear();
+        Letter_input input;
+        input.recipient = "Alice\r\nSupervisory Board and Controlling\rBerlin";
+        input.subject   = "Meeting";
+        input.date      = "December 15, 2026";
+        auto theme = default_theme();
+        theme.typo.header_scale = 2.0f;
+        auto br = build_letter(fx.profile, input, qs(fx.tmp_dir), theme);
+        if (!br.error.empty() || br.doc.pages.empty()) {
+            std::fprintf(stderr, "FAIL: scaled header: %s\n", br.error.c_str());
+            return 1;
+        }
+        const auto& page = br.doc.pages.front();
+        const std::string sender = "Max Mustermann\nMusterstr. 6\n12345 Musterstadt\n\n" + fx.profile.email;
+        const std::string recipient = "Alice\nSupervisory Board and Controlling\nBerlin";
+        if (!fits_in_order(br, page, { sender, input.date, input.subject }) ||
+            !fits_in_order(br, page, { fx.profile.return_address_line, recipient, input.subject }))
+        {
+            return 1;
+        }
+
+        input.subject.assign(80, 'W');
+        theme.typo.body_size_pt = 24.0f;
+        theme.typo.body_scale   = 2.0f;
+        if (build_letter(fx.profile, input, qs(fx.tmp_dir), theme).error.empty()) {
+            std::fprintf(stderr, "FAIL: an oversized subject crossed the first page footer\n");
+            return 1;
+        }
+    }
+
+    {
+        Profile_fixture fx("briefutil_closing_fit", k_default_profile_commercial_json);
+        if (!fx.ok) {
+            std::fprintf(stderr, "FAIL: closing-fit profile load: %s\n", fx.error.c_str());
+            return 1;
+        }
+        auto& profile = fx.profile;
+        profile.signature_image.clear();
+        profile.closing_phrase = "Kind regards,\nOn behalf of\nTown Council";
+        Letter_input input;
+        input.subject = "Meeting";
+        input.body    = "Agenda.";
+        auto theme = default_theme();
+        theme.typo.body_size_pt = 18.0f;
+        theme.typo.body_scale   = 2.0f;
+        auto br = build_letter(profile, input, qs(fx.tmp_dir), theme);
+        if (!br.error.empty() || br.doc.pages.empty()) {
+            std::fprintf(stderr, "FAIL: scaled closing: %s\n", br.error.c_str());
+            return 1;
+        }
+        if (!fits_in_order(
+                br,
+                br.doc.pages.back(),
+                { profile.closing_phrase, profile.signer_name, profile.signer_title, profile.footer_lines[0] }))
+        {
+            return 1;
+        }
     }
 
     // -- Test 11: table columns expand only when that reduces table height --
@@ -1434,29 +1578,29 @@ int main(int argc, char* argv[])
             }
         }
 
-        // Indentation, tabs, trailing spaces, blank lines and multi-byte
-        // characters survive; short lines are untouched.
+        // Tabs must render as indentation, including after a multibyte
+        // character. The bundled mono font would draw a raw tab as '?'.
         {
             std::string wide_utf8 = "    ";
             for (int i = 0; i < 120; ++i) {
                 wide_utf8 += "\xc3\xa4";
             }
             const std::string code =
-                "    indented\n\n\ttabbed\ntrailing   \n" + wide_utf8;
+                "    indented\n\n\ttabbed\ntrailing   \n\xc3\xa4\tcode\n" + wide_utf8;
             std::vector<std::string> spans;
             size_t pages = 0;
             if (!code_spans(code, spans, pages)) {
                 return 1;
             }
-            if (spans.size() < 6 || spans[0] != "    indented" || !spans[1].empty() ||
-                spans[2] != "\ttabbed" || spans[3] != "trailing   ")
+            if (spans.size() < 7 || spans[0] != "    indented" || !spans[1].empty() ||
+                spans[2] != "    tabbed" || spans[3] != "trailing   " || spans[4] != "\xc3\xa4   code")
             {
                 std::fprintf(stderr, "FAIL: short code lines were altered (%zu spans)\n",
                     spans.size());
                 return 1;
             }
             std::string joined;
-            for (size_t i = 4; i < spans.size(); ++i) {
+            for (size_t i = 5; i < spans.size(); ++i) {
                 joined += spans[i];
             }
             if (joined != wide_utf8) {
