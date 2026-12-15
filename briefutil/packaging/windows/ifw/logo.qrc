@@ -1,0 +1,8 @@
+<!DOCTYPE RCC>
+<RCC version="1.0">
+    <qresource prefix="/installer-config">
+        <!-- IFW rewrites the logo to briefutil_logo_png. Its high-DPI lookup
+             appends @2x and a dot even when the resource has no extension. -->
+        <file alias="briefutil_logo_png@2x." compression-algorithm="none">briefutil_logo@2x.png</file>
+    </qresource>
+</RCC>

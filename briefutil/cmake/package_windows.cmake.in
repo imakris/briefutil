@@ -39,8 +39,11 @@ file(APPEND "${package}/data/licenses/runtime.txt" "\n${installer_notice}")
 configure_file("${recipe}/ifw/config.xml.in" "${kit}/config/config.xml" @ONLY)
 configure_file("@PROJECT_SOURCE_DIR@/app/resources/briefutil_icon.ico"
     "${kit}/config/briefutil.ico" COPYONLY)
+# The two wizard logos are the native 32 and 64 px PNG frames from the app icon.
+configure_file("${recipe}/ifw/briefutil_logo.png" "${kit}/config/briefutil_logo.png" COPYONLY)
 execute_process(
     COMMAND "${BINARYCREATOR}" --offline-only -c "${kit}/config/config.xml"
+        --resources "${recipe}/ifw/logo.qrc"
         -p "${kit}/packages" "${installer}"
     COMMAND_ERROR_IS_FATAL ANY
 )
