@@ -1,0 +1,8 @@
+/* The Modern wizard header has no named logo widget. Its non-wrapping
+   labels are the title and logo. Align the visible envelope with the
+   last button and suppress the automatic indent on the title. */
+QWizard > QWidget > QWidget[autoFillBackground="true"] > QLabel[wordWrap="false"]
+{
+    padding-right: 6px;
+    qproperty-indent: 0;
+}

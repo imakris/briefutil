@@ -37,6 +37,8 @@ file(READ "${recipe}/ifw/notice.txt" installer_notice)
 file(APPEND "${package}/data/licenses/runtime.txt" "\n${installer_notice}")
 
 configure_file("${recipe}/ifw/config.xml.in" "${kit}/config/config.xml" @ONLY)
+configure_file("${recipe}/ifw/style.qss" "${kit}/config/style.qss" COPYONLY)
+configure_file("${recipe}/ifw/controller.qs" "${kit}/config/controller.qs" COPYONLY)
 configure_file("@PROJECT_SOURCE_DIR@/app/resources/briefutil_icon.ico"
     "${kit}/config/briefutil.ico" COPYONLY)
 # The two wizard logos are the native 32 and 64 px PNG frames from the app icon.
