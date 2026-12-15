@@ -3,6 +3,11 @@
 `briefutil` is a small utility for turning short letters into PDF files. It
 ships as both a Qt Quick desktop app and a CLI.
 
+**[Download for Windows x64](https://github.com/imakris/briefutil/releases/latest/download/briefutil_windows_x64_unsigned.exe)**
+(unsigned installer) ·
+[SHA-256 checksum](https://github.com/imakris/briefutil/releases/latest/download/briefutil_windows_x64_unsigned.exe.sha256) ·
+[Latest release](https://github.com/imakris/briefutil/releases/latest)
+
 <p align="center">
   <img src="sample_screenshot.png" alt="Application screenshot" width="640">
 </p>
@@ -23,12 +28,9 @@ The letter above produces a PDF like this:
 
 ## Install on Windows
 
-Download the unsigned Windows x64 installer and its SHA-256 checksum from
-[GitHub Releases](https://github.com/imakris/briefutil/releases/latest).
-Run the installer, then open `briefutil` from the Start menu. The installer
-includes the desktop app, `briefutil_cli.exe`, Qt and the PDF fonts.
-See [installation and verification](docs/building.md#windows-installer)
-for the default paths and the checksum command.
+[Verify the download](docs/building.md#windows-installer), run the installer,
+then open `briefutil` from the Start menu. The installer includes the desktop
+app, `briefutil_cli.exe`, Qt and the PDF fonts.
 
 ## Build and run
 

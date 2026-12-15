@@ -4,18 +4,24 @@ For a quick build and first letter, see the [README](../README.md).
 
 ## Windows installer
 
-Download the unsigned `briefutil_v…_windows_x64_unsigned.exe` and its
-`.exe.sha256` file from [GitHub Releases](https://github.com/imakris/briefutil/releases/latest).
-To verify version 0.3.0 in PowerShell, run these commands in the download folder.
+Save the [unsigned Windows x64 installer](https://github.com/imakris/briefutil/releases/latest/download/briefutil_windows_x64_unsigned.exe)
+and its [SHA-256 checksum](https://github.com/imakris/briefutil/releases/latest/download/briefutil_windows_x64_unsigned.exe.sha256)
+in the same folder. Open PowerShell in that folder and verify the download.
 
 ```powershell
-$file = 'briefutil_v0.3.0_windows_x64_unsigned.exe'
-$expected = ((Get-Content "$file.sha256") -split '\s+')[0]
-if ((Get-FileHash $file -Algorithm SHA256).Hash -ne $expected) { throw 'Checksum mismatch' }
+$file = 'briefutil_windows_x64_unsigned.exe'
+$expected = ((Get-Content "$file.sha256" -Raw -ErrorAction Stop) -split '\s+')[0]
+$actual = (Get-FileHash $file -Algorithm SHA256 -ErrorAction Stop).Hash
+if ($actual -and $actual -eq $expected) {
+    'Checksum verified'
+} else {
+    throw 'Checksum mismatch'
+}
 ```
 
-The offline installer defaults to `%LOCALAPPDATA%\Programs\briefutil` for the
-current user. Open `briefutil` from the Start menu, or run the CLI directly.
+After verification, run the installer. It installs offline for the current
+user in `%LOCALAPPDATA%\Programs\briefutil` by default. Open `briefutil`
+from the Start menu, or run the CLI directly.
 
 ```powershell
 & "$env:LOCALAPPDATA\Programs\briefutil\bin\briefutil_cli.exe" --help
@@ -116,10 +122,10 @@ On other platforms, use `cpack -C Release --config briefutil/build/CPackConfig.c
 ### Publish a Windows release
 
 Set the project version in `briefutil/CMakeLists.txt` before pushing the
-release commit. **CI Windows** builds the installer, tests a silent
-installation, starts the desktop application offscreen, renders PDFs with
-the installed CLI and checks removal. The tested files are in the
-`briefutil-windows-x64-<attempt>` workflow artifact.
+release commit. **CI Windows** builds the installer, checks the wizard,
+tests a silent installation, starts the desktop application offscreen,
+renders PDFs with the installed CLI and checks removal. The tested files
+are in the `briefutil-windows-x64-<attempt>` workflow artifact.
 
 Once **CI Windows** and **CI Linux** pass for the same commit at the tip of
 `master`, pass the Windows push run ID to **Publish Windows installer**.
@@ -129,7 +135,9 @@ gh workflow run release.yml --ref master -f windows_run_id=<id>
 ```
 
 This workflow tags that commit as `v<version>` and publishes the tested
-installer and its SHA-256 file as GitHub Release assets.
+installer as `briefutil_windows_x64_unsigned.exe` alongside
+`briefutil_windows_x64_unsigned.exe.sha256`. These filenames keep the
+[README download links](../README.md) pointing to the latest release.
 
 ## Portable Windows package
 
