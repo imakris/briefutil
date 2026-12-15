@@ -105,6 +105,81 @@ ApplicationWindow {
         root.hasTemplates = options.length > 0
     }
 
+    component EditMenuHandler: TapHandler {
+        acceptedButtons: Qt.RightButton
+        onTapped: function(eventPoint) {
+            parent.forceActiveFocus(Qt.MouseFocusReason)
+            editMenu.editor = parent
+            editMenu.popup(eventPoint.position)
+        }
+    }
+
+    Menu {
+        id: editMenu
+        property var editor: null
+        readonly property bool canEdit: editor !== null && !editor.readOnly
+        readonly property bool hasSelection: editor !== null && editor.selectionStart !== editor.selectionEnd
+
+        parent: editor
+        modal: true
+        dim: false
+
+        component StyledMenuItem: MenuItem {
+            id: styledItem
+            background: Rectangle {
+                implicitWidth: 150
+                implicitHeight: 30
+                color: styledItem.highlighted
+                    ? (root.darkMode ? "#505050" : "#d0d0d0")
+                    : (root.darkMode ? "#2d2d2d" : "#eeeeee")
+            }
+            contentItem: Text {
+                text: styledItem.text
+                color: styledItem.enabled
+                    ? (root.darkMode ? "#ffffff" : "#000000")
+                    : (root.darkMode ? "#888888" : "#999999")
+                verticalAlignment: Text.AlignVCenter
+                leftPadding: 8
+            }
+        }
+
+        background: Rectangle {
+            implicitWidth: 150
+            color: root.darkMode ? "#2d2d2d" : "#eeeeee"
+            border.color: root.darkMode ? "#555555" : "#b0b0b0"
+            border.width: 1
+            radius: 4
+        }
+
+        StyledMenuItem {
+            text: "Cut"
+            enabled: editMenu.canEdit && editMenu.hasSelection
+            onTriggered: editMenu.editor.cut()
+        }
+        StyledMenuItem {
+            text: "Copy"
+            enabled: editMenu.hasSelection
+            onTriggered: editMenu.editor.copy()
+        }
+        StyledMenuItem {
+            text: "Paste"
+            enabled: editMenu.canEdit && editMenu.editor.canPaste
+            onTriggered: editMenu.editor.paste()
+        }
+        MenuSeparator {
+            contentItem: Rectangle {
+                implicitWidth: 150
+                implicitHeight: 1
+                color: root.darkMode ? "#555555" : "#b0b0b0"
+            }
+        }
+        StyledMenuItem {
+            text: "Select All"
+            enabled: editMenu.editor !== null && editMenu.editor.length > 0
+            onTriggered: editMenu.editor.selectAll()
+        }
+    }
+
     ColumnLayout {
         anchors.fill: parent
         anchors.margins: 5
@@ -200,6 +275,8 @@ ApplicationWindow {
                 color: root.palette.base
             }
             Layout.fillWidth: true
+
+            EditMenuHandler {}
         }
 
         Label {
@@ -213,6 +290,8 @@ ApplicationWindow {
                 color: root.palette.base
             }
             Layout.fillWidth: true
+
+            EditMenuHandler {}
         }
 
         Label {
@@ -258,72 +337,7 @@ ApplicationWindow {
                     selectedTextColor: root.palette.highlightedText
                     selectionColor: root.palette.highlight
 
-                    TapHandler {
-                        acceptedButtons: Qt.RightButton
-                        onTapped: function(eventPoint) {
-                            bodyContextMenu.x = eventPoint.position.x
-                            bodyContextMenu.y = eventPoint.position.y
-                            bodyContextMenu.open()
-                        }
-                    }
-
-                    Menu {
-                        id: bodyContextMenu
-
-                        component StyledMenuItem: MenuItem {
-                            id: styledItem
-                            background: Rectangle {
-                                implicitWidth: 150
-                                implicitHeight: 30
-                                color: styledItem.highlighted
-                                    ? (root.darkMode ? "#505050" : "#d0d0d0")
-                                    : (root.darkMode ? "#2d2d2d" : "#eeeeee")
-                            }
-                            contentItem: Text {
-                                text: styledItem.text
-                                color: styledItem.enabled
-                                    ? (root.darkMode ? "#ffffff" : "#000000")
-                                    : (root.darkMode ? "#888888" : "#999999")
-                                verticalAlignment: Text.AlignVCenter
-                                leftPadding: 8
-                            }
-                        }
-
-                        background: Rectangle {
-                            implicitWidth: 150
-                            color: root.darkMode ? "#2d2d2d" : "#eeeeee"
-                            border.color: root.darkMode ? "#555555" : "#b0b0b0"
-                            border.width: 1
-                            radius: 4
-                        }
-
-                        StyledMenuItem {
-                            text: "Cut"
-                            enabled: w_body.selectedText.length > 0
-                            onTriggered: w_body.cut()
-                        }
-                        StyledMenuItem {
-                            text: "Copy"
-                            enabled: w_body.selectedText.length > 0
-                            onTriggered: w_body.copy()
-                        }
-                        StyledMenuItem {
-                            text: "Paste"
-                            enabled: w_body.canPaste
-                            onTriggered: w_body.paste()
-                        }
-                        MenuSeparator {
-                            contentItem: Rectangle {
-                                implicitWidth: 150
-                                implicitHeight: 1
-                                color: root.darkMode ? "#555555" : "#b0b0b0"
-                            }
-                        }
-                        StyledMenuItem {
-                            text: "Select All"
-                            onTriggered: w_body.selectAll()
-                        }
-                    }
+                    EditMenuHandler {}
                 }
             }
         }
